@@ -1,5 +1,41 @@
 spring:
   application:
     name: PrivateWorkSpace
+  profiles:
+    default: local
   config:
     import: "optional:file:./.env[.properties]"
+
+server:
+  address: 127.0.0.1
+  port: 8080
+
+logging:
+  level:
+    com.pjh213.privateworkspace: ${APP_LOG_LEVEL:INFO}
+
+---
+spring:
+  config:
+    activate:
+      on-profile: local
+
+logging:
+  level:
+    com.pjh213.privateworkspace: ${APP_LOG_LEVEL:DEBUG}
+
+---
+spring:
+  config:
+    activate:
+      on-profile: prod
+  main:
+    banner-mode: "off"
+
+server:
+  shutdown: graceful
+  servlet:
+    session:
+      cookie:
+        secure: true
+        http-only: true
