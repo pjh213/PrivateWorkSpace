@@ -73,7 +73,7 @@ await fetch('/api/auth/logout', { method: 'POST', headers });
 
 PUT 요청에도 CSRF 헤더와 `Content-Type: application/json`이 필요합니다. 승인 후 다시 로그인하면 `/api/auth/me`가 `MEMBER`를 반환합니다. 차단 시 권한을 모두 회수하며 재승인하면 기본 권한으로 돌아갑니다. 이미 활성화된 회원의 승인을 반복해도 변경한 권한은 유지됩니다. 대기·차단 상태의 권한 교체는 409입니다.
 
-- 기본 권한은 `FILE_READ`, `FILE_UPLOAD`, `FILE_DELETE`입니다. 외부 링크 생성용 `FILE_SHARE`는 별도 부여합니다. 파일 권한은 이후 저장소 연동을 위해 기록하며 현재 파일을 제공하지 않습니다.
+- 기본 권한은 `FILE_READ`, `FILE_UPLOAD`, `FILE_DELETE`입니다. 외부 링크 생성용 `FILE_SHARE`는 별도 부여합니다. 각 파일 요청에서 활성 상태와 해당 권한을 확인합니다.
 - `DEVICE_STATUS`는 목록 및 상태 조회, `DEVICE_WAKE`는 전송만 허용합니다. 기존 세션도 다음 요청에서 변경된 권한과 차단 상태를 확인합니다.
 - 소유자 전용 관리 기능은 권한 코드로 부여할 수 없습니다. 새 API는 명시적으로 허용하기 전까지 소유자 전용입니다.
 
@@ -126,3 +126,13 @@ await fetch('/api/devices/main/wake', {
 2. 최신 `develop`에서 `<유형>/<이슈번호>-<설명>` 브랜치를 만듭니다. 예시는 `chore/1-backend-setup`입니다.
 3. 커밋은 `유형: 변경 요약 (#이슈번호)` 형식을 사용합니다. 기능은 `feat`, 수정은 `fix`, 설정은 `chore`, 문서는 `docs`로 구분합니다.
 4. `./gradlew clean build`를 실행하고 이슈와 검증 결과를 적어 `develop`으로 PR을 보냅니다.
+
+## Nextcloud 파일 API
+
+서버 환경 변수 `NEXTCLOUD_URL`에 Nextcloud 루트의 HTTPS 주소를 설정합니다. 비워 두면 연결 시작 요청은 503입니다. 프록시에서 `PUT /api/files/upload`만 최대 100 MiB까지 허용하고 업로드 요청과 다운로드 응답의 버퍼링을 끕니다. 계정 비밀번호나 공용 토큰을 설정하지 않습니다.
+
+- 파일 권한이 하나 이상 있는 회원이 POST /api/files/connect로 Login Flow v2를 시작합니다. 브라우저에서 승인한 뒤 POST /api/files/confirm으로 교환합니다. GET /api/files/account로 연결 상태를 확인합니다.
+- 앱 비밀번호는 Google 사용자와 서버 세션에 묶입니다. POST /api/files/disconnect 또는 세션 종료 시 Nextcloud에서 앱 비밀번호 폐기를 시도합니다. 서버 강제 종료나 네트워크 장애 시 Nextcloud 개인 설정의 보안에서 남은 PrivateWorkSpace 세션을 삭제하세요.
+- FILE_READ는 GET list 및 download, FILE_UPLOAD는 PUT upload, FILE_DELETE는 POST delete, FILE_SHARE는 POST share에 사용합니다. 경로 기준은 /api/files입니다. 수정 요청에는 CSRF 헤더가 필요합니다.
+- 목록과 다운로드, 업로드 경로는 path 쿼리로 전달합니다. 업로드는 Content-Length가 있는 application/octet-stream이며 중복 이름은 거부합니다. 삭제는 JSON path, 공유는 path와 password를 받습니다. 공유 링크는 읽기 전용이며 7일 후 만료됩니다.
+- 개인 웹사이트 권한은 Nextcloud 자체 계정이나 발급된 공유 링크를 변경하지 않습니다. 접근을 완전히 중단하려면 Nextcloud의 계정, 앱 세션, 공유 링크도 점검합니다.

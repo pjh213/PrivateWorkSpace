@@ -1,0 +1,76 @@
+package com.pjh213.privateworkspace.files;
+
+import java.util.List;
+import org.springframework.mock.web.MockHttpSession;
+import org.springframework.mock.web.MockHttpServletRequest;
+import tools.jackson.databind.ObjectMapper;
+import java.net.http.HttpRequest;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.any;
+import org.junit.jupiter.api.Test;
+import org.springframework.web.server.ResponseStatusException;
+import static org.junit.jupiter.api.Assertions.*;
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+class CloudTests {
+	@Test
+	void rejectsUnsafePathsAndEncodesNamesOnce() {
+		for (String path : List.of("", ".", "..", "/root", "a/../b", "a//b", "x\\y", "name\n")) {
+			assertThrows(ResponseStatusException.class, () -> Cloud.encode(path));
+		}
+		assertEquals("a%20b/%23%25%3F.txt", Cloud.encode("a b/#%?.txt"));
+	}
+
+	@Test
+	void davReturnsOnlyDirectChildrenAndDecodesKoreanNames() {
+		String xml = """
+				<d:multistatus xmlns:d="DAV:">
+				  <d:response><d:href>/files/me/</d:href></d:response>
+				  <d:response><d:href>/files/me/dir/</d:href><d:collection/></d:response>
+				  <d:response><d:href>/files/me/dir/nested</d:href></d:response>
+				  <d:response><d:href>/files/other/private</d:href></d:response>
+				  <d:response><d:href>/files/me/%ED%95%9C%20a.txt</d:href><d:getcontentlength>42</d:getcontentlength></d:response>
+				</d:multistatus>
+				""";
+		assertEquals(List.of(new Cloud.Entry("dir", true, 0), new Cloud.Entry("한 a.txt", false, 42)),
+				Cloud.parse(xml.getBytes(UTF_8), "/files/me"));
+	}
+
+	@Test
+	void rejectsDoctypeAndMapsExpiredCredential() {
+		assertThrows(ResponseStatusException.class, () ->
+				Cloud.parse("<!DOCTYPE x><x/>".getBytes(UTF_8), "/"));
+		assertEquals(428, assertThrows(ResponseStatusException.class, () -> Cloud.check(401)).getStatusCode().value());
+	}
+
+	@Test
+	void credentialsStayInOneSessionAndAreRevokedOnLogout() throws Exception {
+		var session = new MockHttpSession();
+		var json = new ObjectMapper();
+		var cloud = spy(new Cloud("https://cloud.example.org", json));
+		doReturn(json.readTree("""
+				{"login":"https://cloud.example.org/login/v2/flow/code","poll":{"token":"hidden"}}
+				"""), json.readTree("""
+				{"loginName":"alice","appPassword":"test-only"}
+				""")).when(cloud).data(any());
+		doReturn(new byte[0]).when(cloud).bytes(any());
+		var controller = new FileController(cloud);
+		var login = controller.connect(session, () -> "subject");
+		assertEquals("https://cloud.example.org/login/v2/flow/code", login.data());
+		var account = controller.confirm(session, () -> "subject");
+		assertEquals("alice", account.data().name());
+		assertFalse(json.writeValueAsString(account).contains("test-only"));
+		assertNull(controller.account(new MockHttpSession(), () -> "subject").data().name());
+		var req = new MockHttpServletRequest();
+		req.setContent(new byte[]{1,2});
+		controller.upload(session, () -> "subject", "a b.txt", req);
+		var captor = org.mockito.ArgumentCaptor.forClass(HttpRequest.Builder.class);
+		session.invalidate();
+		verify(cloud, times(2)).bytes(captor.capture());
+		var upload = captor.getAllValues().getFirst().build();
+		assertEquals("/remote.php/dav/files/alice/a%20b.txt", upload.uri().getRawPath());
+		assertEquals("*", upload.headers().firstValue("If-None-Match").orElseThrow());
+		assertEquals("DELETE", captor.getValue().build().method());
+		assertEquals("/ocs/v2.php/core/apppassword", captor.getValue().build().uri().getPath());
+	}
+}
