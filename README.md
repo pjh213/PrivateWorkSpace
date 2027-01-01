@@ -41,7 +41,7 @@ createdb --owner=pws_app privateworkspace
 ## Google 계정 등록
 
 1. [Google Auth Platform](https://console.cloud.google.com/auth/overview)에서 프로젝트를 선택하거나 새로 만듭니다. Branding에서 앱 이름, 지원 이메일과 연락처를 입력합니다.
-2. 개인 계정은 Audience에서 External을 선택하고 Testing 상태에서 본인만 Test users에 추가합니다. 앱이 요청하는 범위는 `openid` 하나입니다. 캘린더 API 키나 서비스 계정은 필요 없습니다.
+2. 개인 계정은 Audience에서 External을 선택하고 Testing 상태에서 본인만 Test users에 추가합니다. 기본 로그인이 요청하는 범위는 `openid` 하나입니다. 캘린더 API 키나 서비스 계정은 필요 없습니다.
 3. Clients에서 Web application 유형의 OAuth 클라이언트를 만듭니다. Authorized redirect URIs에 `http://localhost:8080/login/oauth2/code/google`을 정확히 등록합니다. 서버 방식이므로 JavaScript origins는 비워 둡니다.
 4. 서버의 비공개 `.env`에 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`을 입력하고 `GOOGLE_OWNER_SUB`는 비워 둔 채 재시작합니다. 시크릿은 발급 시 안전하게 보관합니다.
 5. [Google 로그인](http://localhost:8080/oauth2/authorization/google)을 열어 본인 계정으로 로그인합니다. 최초 403 화면의 `Your Google sub` 뒤에 표시된 고유 ID를 문자열 그대로 `GOOGLE_OWNER_SUB`에 저장하고 재시작합니다. 미설정 상태에서는 각자 자신의 ID만 확인할 수 있고 접근은 거부됩니다. 다른 사람이 보내 준 ID를 등록하지 마세요.
@@ -136,3 +136,12 @@ await fetch('/api/devices/main/wake', {
 - FILE_READ는 GET list 및 download, FILE_UPLOAD는 PUT upload, FILE_DELETE는 POST delete, FILE_SHARE는 POST share에 사용합니다. 경로 기준은 /api/files입니다. 수정 요청에는 CSRF 헤더가 필요합니다.
 - 목록과 다운로드, 업로드 경로는 path 쿼리로 전달합니다. 업로드는 Content-Length가 있는 application/octet-stream이며 중복 이름은 거부합니다. 삭제는 JSON path, 공유는 path와 password를 받습니다. 공유 링크는 읽기 전용이며 7일 후 만료됩니다.
 - 개인 웹사이트 권한은 Nextcloud 자체 계정이나 발급된 공유 링크를 변경하지 않습니다. 접근을 완전히 중단하려면 Nextcloud의 계정, 앱 세션, 공유 링크도 점검합니다.
+
+## Google Calendar
+
+- 같은 Google Cloud 프로젝트에서 Google Calendar API를 사용 설정하고 Google Auth Platform의 데이터 액세스에 `https://www.googleapis.com/auth/calendar.events.owned`를 등록합니다. 테스트 중이라면 소유자를 테스트 사용자로 추가합니다.
+- 기존 웹 클라이언트의 승인된 리디렉션 URI에 `GOOGLE_REDIRECT_URI`와 같은 출처의 `/api/calendar/callback`을 추가합니다. 로컬 기본값은 `http://localhost:8080/api/calendar/callback`입니다. 기존 로그인 콜백은 유지합니다. 프록시는 이 요청을 백엔드로 전달하고 쿼리와 승인 코드를 로그에 남기지 않아야 합니다.
+- 기존 Google 로그인은 openid만 요청합니다. OWNER가 별도로 연결할 때 state와 PKCE를 사용하고 승인 계정의 sub를 대조합니다. 현재 세션에만 액세스 토큰을 보관하며 갱신 토큰과 일정은 DB에 저장하지 않습니다. 연결을 해제해도 Google 계정에서 승인한 앱 권한은 남습니다.
+- /api/calendar 아래 GET status, POST connect, GET callback, POST disconnect로 연결합니다. GET events?month=YYYY-MM은 한국 시간으로 월과 겹치는 기본 캘린더 일정을 조회합니다. 응답의 next를 page에 전달하면 다음 페이지가 반환됩니다.
+- POST events 및 PUT events/{id}는 title, location, start, end, allDay를 받습니다. 날짜는 YYYY-MM-DD, 시각은 한국 기준 ISO 로컬 날짜와 시간입니다. 종일 종료일은 포함합니다. PUT과 DELETE에는 원본 etag를 If-Match로 전달합니다. 변경 요청에는 CSRF 헤더가 필요합니다.
+- 409는 변경 충돌, 424는 Google의 접근 거부, 428은 재연결 필요를 의미합니다.
