@@ -47,6 +47,17 @@ class SecurityConfig {
 							.access(allowed(Permission.DEVICE_STATUS))
 						.requestMatchers(HttpMethod.POST, "/api/devices/*/wake")
 							.access(allowed(Permission.DEVICE_WAKE))
+						.requestMatchers(HttpMethod.GET, "/api/files/list", "/api/files/download")
+							.access(allowed(Permission.FILE_READ))
+						.requestMatchers(HttpMethod.PUT, "/api/files/upload")
+							.access(allowed(Permission.FILE_UPLOAD))
+						.requestMatchers(HttpMethod.POST, "/api/files/delete")
+							.access(allowed(Permission.FILE_DELETE))
+						.requestMatchers(HttpMethod.POST, "/api/files/share")
+							.access(allowed(Permission.FILE_SHARE))
+						.requestMatchers("/api/files/account", "/api/files/connect",
+								"/api/files/confirm", "/api/files/disconnect")
+							.access(fileAccess())
 						.anyRequest().hasRole("OWNER"))
 				.requestCache(cache -> cache.disable())
 				.exceptionHandling(errors -> errors
@@ -80,6 +91,16 @@ class SecurityConfig {
 					}));
 		}
 		return http.build();
+	}
+
+	private AuthorizationManager<RequestAuthorizationContext> fileAccess() {
+		return (supplier, context) -> {
+			var user = supplier.get();
+			boolean owner = user.getAuthorities().stream().anyMatch(a -> "ROLE_OWNER".equals(a.getAuthority()));
+			boolean member = user.getAuthorities().stream().anyMatch(a -> "ROLE_MEMBER".equals(a.getAuthority()));
+			return new AuthorizationDecision(owner || (member && members.allows(user.getName(), null)
+					&& members.permissions(user.getName()).stream().anyMatch(p -> p.name().startsWith("FILE_"))));
+		};
 	}
 
 	private AuthorizationManager<RequestAuthorizationContext> allowed(Permission permission) {

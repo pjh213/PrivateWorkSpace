@@ -147,7 +147,15 @@ class GoogleLoginTests {
 		mvc.perform(post(device).session(session).with(csrf()).header("X-Wake-Request", "true"))
 				.andExpect(status().isForbidden());
 
+		mvc.perform(get("/api/files/account").session(session)).andExpect(status().isOk());
+		mvc.perform(get("/api/files/list").session(session)).andExpect(status().is(428));
+		mvc.perform(post("/api/files/connect").session(session)).andExpect(status().isForbidden());
+		mvc.perform(post("/api/files/share").session(session).with(csrf())).andExpect(status().isForbidden());
 		update(owner, permissions, wake).andExpect(status().isOk());
+		mvc.perform(get("/api/files/list").session(session)).andExpect(status().isForbidden());
+		mvc.perform(get("/api/files/account").session(session)).andExpect(status().isForbidden());
+		mvc.perform(put("/api/files/upload").session(session).with(csrf())).andExpect(status().isForbidden());
+		mvc.perform(post("/api/files/delete").session(session).with(csrf())).andExpect(status().isForbidden());
 		mvc.perform(get("/api/auth/permissions").session(session)).andExpect(jsonPath("$.data[0]").value("DEVICE_WAKE"));
 		mvc.perform(post(device).session(session).with(csrf()).header("X-Wake-Request", "true"))
 				.andExpect(status().isNotFound());
