@@ -1,10 +1,19 @@
 # PrivateWorkSpace
 
-개인용 웹 대시보드의 Spring Boot 백엔드입니다. 서버에 등록한 메인 PC 한 대의 상태를 확인하고 Wake-on-LAN 패킷을 전송합니다. Google 계정 한 개만 서버 세션으로 접근할 수 있습니다.
+개인용 웹 대시보드의 Spring Boot 백엔드입니다. 서버에 등록한 메인 PC 한 대의 상태를 확인하고 Wake-on-LAN 패킷을 전송합니다. 소유자가 Google 계정별로 가입을 승인하고 기능별 권한을 관리합니다.
 
 ## 로컬 실행
 
-Java 21을 설치하고 저장소 루트에서 실행합니다. Gradle Wrapper를 사용합니다.
+Java 21과 PostgreSQL 16을 사용합니다. 실행 전 전용 DB와 해당 DB를 소유하는 일반 로그인 계정을 준비합니다. 새 PostgreSQL 인스턴스에서는 관리자 계정으로 아래 명령을 한 번 실행합니다. 비밀번호는 프롬프트에서 입력합니다.
+
+```sh
+createuser --pwprompt pws_app
+createdb --owner=pws_app privateworkspace
+```
+
+`.env.example`의 DB 설정을 참고해 실제 접속 정보를 넣습니다. 앱 시작 시 Flyway가 버전 순서대로 스키마를 생성합니다. 이미 적용한 SQL의 변경은 새 버전의 마이그레이션으로 작성합니다.
+
+기본 테스트는 임시 H2 DB를 사용합니다. 실제 PostgreSQL에서 검증하려면 별도 테스트 DB와 계정을 준비하고 셸 환경변수 `TEST_DB_URL`, `TEST_DB_USERNAME`, `TEST_DB_PASSWORD`를 지정한 뒤 아래 빌드를 실행합니다. 실제 사용자 DB를 테스트 대상으로 사용하지 마세요. Gradle Wrapper를 사용합니다.
 
 ```sh
 ./gradlew clean build
@@ -15,13 +24,16 @@ Java 21을 설치하고 저장소 루트에서 실행합니다. Gradle Wrapper�
 
 ## 환경 설정
 
-필요하면 저장소 루트에 `.env.example`을 `.env`로 복사합니다. Spring이 실행 디렉터리의 `.env`를 Java properties 형식으로 읽습니다. 같은 이름의 OS 환경변수가 우선합니다. 실제 설정값은 커밋하지 않습니다.
+저장소 루트에 `.env`가 없다면 `.env.example`을 복사합니다. Spring이 실행 디렉터리의 `.env`를 Java properties 형식으로 읽습니다. 같은 이름의 OS 환경변수가 우선합니다. 실제 설정값은 커밋하지 않습니다.
 
 | 변수 | 기본값 | 용도 |
 | --- | --- | --- |
 | `SPRING_PROFILES_ACTIVE` | 미지정 시 `local` | 운영 환경에서는 `prod` 지정 |
 | `SERVER_ADDRESS` | `127.0.0.1` | 수신 주소 |
 | `SERVER_PORT` | `8080` | HTTP 포트 |
+| `DB_URL` | `jdbc:postgresql://127.0.0.1:5432/privateworkspace` | 운영 및 개발 DB 주소 |
+| `DB_USERNAME` | `pws_app` | 앱 전용 DB 계정 |
+| `DB_PASSWORD` | 필수 | 앱 전용 DB 비밀번호 |
 | `APP_LOG_LEVEL` | local은 DEBUG, prod는 INFO | 애플리케이션 패키지 로그 수준 |
 
 운영 프로필은 HTTPS용 세션 쿠키를 설정합니다. 운영 시 예시 파일의 DEBUG 값을 제거하거나 INFO로 변경합니다. 다른 호스트의 프록시와 연결할 때는 내부 수신 주소와 접근 제한을 함께 설정합니다. HTTPS와 프록시 접근 제한을 적용하기 전에는 외부에 공개하지 않습니다.
@@ -33,7 +45,7 @@ Java 21을 설치하고 저장소 루트에서 실행합니다. Gradle Wrapper�
 3. Clients에서 Web application 유형의 OAuth 클라이언트를 만듭니다. Authorized redirect URIs에 `http://localhost:8080/login/oauth2/code/google`을 정확히 등록합니다. 서버 방식이므로 JavaScript origins는 비워 둡니다.
 4. 서버의 비공개 `.env`에 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`을 입력하고 `GOOGLE_OWNER_SUB`는 비워 둔 채 재시작합니다. 시크릿은 발급 시 안전하게 보관합니다.
 5. [Google 로그인](http://localhost:8080/oauth2/authorization/google)을 열어 본인 계정으로 로그인합니다. 최초 403 화면의 `Your Google sub` 뒤에 표시된 고유 ID를 문자열 그대로 `GOOGLE_OWNER_SUB`에 저장하고 재시작합니다. 미설정 상태에서는 각자 자신의 ID만 확인할 수 있고 접근은 거부됩니다. 다른 사람이 보내 준 ID를 등록하지 마세요.
-6. 같은 주소에서 다시 로그인해 `/api/auth/me`의 `OWNER` 응답을 확인합니다. 등록한 ID와 다른 계정은 403으로 거부됩니다.
+6. 같은 주소에서 다시 로그인해 `/api/auth/me`의 `OWNER` 응답을 확인합니다. 다른 계정은 아래 승인 절차를 따릅니다.
 
 서버가 다른 장비에 있으면 브라우저가 있는 PC에서 `ssh -N -L 8080:127.0.0.1:8080 사용자@서버`로 포워딩하고 위 localhost 주소를 사용합니다. 로그인 시작과 콜백의 호스트를 일치시킵니다. 운영 전환 시 Google과 서버의 `GOOGLE_REDIRECT_URI` 양쪽에 `https://실제호스트/login/oauth2/code/google`을 설정하고 같은 HTTPS 호스트에서 로그인을 시작합니다.
 
@@ -47,6 +59,23 @@ const headers = { [data.headerName]: data.token };
 // 앱 세션을 종료합니다. Google 계정 자체는 로그아웃하지 않습니다.
 await fetch('/api/auth/logout', { method: 'POST', headers });
 ```
+
+## 회원 승인과 권한
+
+소유자는 서버의 `GOOGLE_OWNER_SUB`로만 지정하며 회원 목록과 변경 대상에서 제외합니다. 일반 사용자는 로그인을 시도하면 `PENDING` 회원으로 등록됩니다. 이때 403 응답의 `error`는 `APPROVAL_PENDING`이고 `data`는 해당 신청의 UUID입니다. 신청자가 보낸 ID를 신뢰할 수 있는 연락 수단으로 확인한 뒤 목록과 대조해 승인합니다. 같은 계정으로 다시 시도해도 ID는 유지됩니다. 이메일이나 Google sub는 목록에 노출하지 않습니다.
+
+| 요청 | 사용 방법 |
+| --- | --- |
+| `GET /api/admin/users` | 소유자만 회원 ID, 상태, 등록 시각과 권한 조회 |
+| `PUT /api/admin/users/{id}/status` | `{"status":"ACTIVE"}` 승인 또는 `{"status":"BLOCKED"}` 차단 |
+| `PUT /api/admin/users/{id}/permissions` | `{"permissions":["FILE_READ","DEVICE_STATUS"]}`로 전체 교체. 빈 배열은 모두 회수 |
+| `GET /api/auth/permissions` | 현재 계정에 허용된 기능 코드 조회 |
+
+PUT 요청에도 CSRF 헤더와 `Content-Type: application/json`이 필요합니다. 승인 후 다시 로그인하면 `/api/auth/me`가 `MEMBER`를 반환합니다. 차단 시 권한을 모두 회수하며 재승인하면 기본 권한으로 돌아갑니다. 이미 활성화된 회원의 승인을 반복해도 변경한 권한은 유지됩니다. 대기·차단 상태의 권한 교체는 409입니다.
+
+- 기본 권한은 `FILE_READ`, `FILE_UPLOAD`, `FILE_DELETE`입니다. 외부 링크 생성용 `FILE_SHARE`는 별도 부여합니다. 파일 권한은 이후 저장소 연동을 위해 기록하며 현재 파일을 제공하지 않습니다.
+- `DEVICE_STATUS`는 목록 및 상태 조회, `DEVICE_WAKE`는 전송만 허용합니다. 기존 세션도 다음 요청에서 변경된 권한과 차단 상태를 확인합니다.
+- 소유자 전용 관리 기능은 권한 코드로 부여할 수 없습니다. 새 API는 명시적으로 허용하기 전까지 소유자 전용입니다.
 
 ## Wake-on-LAN
 

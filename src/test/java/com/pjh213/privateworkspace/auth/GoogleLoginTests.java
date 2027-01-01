@@ -1,9 +1,13 @@
 package com.pjh213.privateworkspace.auth;
 
+import com.pjh213.privateworkspace.member.MemberService;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Map;
+import java.util.UUID;
+
+import org.springframework.http.MediaType;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -42,6 +47,7 @@ class GoogleLoginTests {
 	@MockitoBean JwtDecoderFactory<ClientRegistration> decoders;
 	@MockitoSpyBean GoogleOwnerService owners;
 	@Autowired ObjectMapper mapper;
+	@Autowired MemberService members;
 
 	private MockMvc mvc;
 	private MockHttpSession session;
@@ -85,7 +91,7 @@ class GoogleLoginTests {
 
 	@Test
 	void firstLoginShowsOnlyOwnSubjectAndDoesNotGrantAccess() throws Exception {
-		var unconfigured = new GoogleOwnerService("");
+		var unconfigured = new GoogleOwnerService("", members);
 		doAnswer(call -> unconfigured.loadUser(call.getArgument(0))).when(owners).loadUser(any());
 		login("first-id").andExpect(status().isForbidden())
 				.andExpect(content().string("Access denied. Your Google sub: first-id"));
@@ -93,9 +99,70 @@ class GoogleLoginTests {
 	}
 
 	@Test
-	void deniesOtherGoogleAccounts() throws Exception {
-		login("other-id").andExpect(status().isForbidden()).andExpect(jsonPath("$.error").value("FORBIDDEN"));
+	void queuesOtherGoogleAccounts() throws Exception {
+		login("other-id").andExpect(status().isForbidden()).andExpect(jsonPath("$.error").value("APPROVAL_PENDING"));
 		mvc.perform(get("/api/devices").session(session)).andExpect(status().isUnauthorized());
+	}
+
+	private ResultActions update(MockHttpSession owner, String path, String json) throws Exception {
+		return mvc.perform(put(path).session(owner).with(csrf()).contentType(MediaType.APPLICATION_JSON).content(json));
+	}
+
+	@Test
+	void adminCanApproveGrantRevokeAndBlockWithoutWaitingForSessionExpiry() throws Exception {
+		String subject = UUID.randomUUID().toString();
+		var pending = login(subject).andExpect(status().isForbidden()).andReturn().getResponse();
+		String id = mapper.readTree(pending.getContentAsString()).get("data").asString();
+		login(subject).andExpect(jsonPath("$.data").value(id));
+
+		String users = "/api/admin/users";
+		String statusPath = users + "/" + id + "/status";
+		String permissions = users + "/" + id + "/permissions";
+		String active = "{\"status\":\"ACTIVE\"}";
+		String wake = "{\"permissions\":[\"DEVICE_WAKE\"]}";
+		String revoke = "{\"permissions\":[]}";
+		String device = "/api/devices/unknown/wake";
+
+		session = new MockHttpSession();
+		login("owner-id").andExpect(redirectedUrl("/api/auth/me"));
+		var owner = session;
+		mvc.perform(get(users).session(owner)).andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[*].googleSub").doesNotExist())
+				.andExpect(jsonPath("$.data[?(@.id == '" + id + "')]").isNotEmpty());
+		mvc.perform(put(statusPath).session(owner).contentType(MediaType.APPLICATION_JSON).content(active))
+				.andExpect(status().isForbidden());
+		update(owner, permissions, wake).andExpect(status().isConflict());
+		update(owner, statusPath, active).andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.permissions", org.hamcrest.Matchers.containsInAnyOrder(
+						"FILE_READ", "FILE_UPLOAD", "FILE_DELETE")));
+		update(owner, permissions, "{\"permissions\":[\"OWNER\"]}").andExpect(status().isBadRequest());
+		update(owner, users + "/" + UUID.randomUUID() + "/status", active).andExpect(status().isNotFound());
+
+		session = new MockHttpSession();
+		login(subject).andExpect(redirectedUrl("/api/auth/me"));
+		mvc.perform(get("/api/auth/me").session(session)).andExpect(jsonPath("$.data").value("MEMBER"));
+		mvc.perform(get(users).session(session)).andExpect(status().isForbidden());
+		update(session, permissions, wake).andExpect(status().isForbidden());
+		mvc.perform(get("/api/devices").session(session)).andExpect(status().isForbidden());
+		mvc.perform(post(device).session(session).with(csrf()).header("X-Wake-Request", "true"))
+				.andExpect(status().isForbidden());
+
+		update(owner, permissions, wake).andExpect(status().isOk());
+		mvc.perform(get("/api/auth/permissions").session(session)).andExpect(jsonPath("$.data[0]").value("DEVICE_WAKE"));
+		mvc.perform(post(device).session(session).with(csrf()).header("X-Wake-Request", "true"))
+				.andExpect(status().isNotFound());
+		mvc.perform(get("/api/devices").session(session)).andExpect(status().isForbidden());
+		update(owner, permissions, "{\"permissions\":[\"DEVICE_STATUS\"]}").andExpect(status().isOk());
+		mvc.perform(get("/api/devices").session(session)).andExpect(status().isOk());
+		mvc.perform(post(device).session(session).with(csrf()).header("X-Wake-Request", "true"))
+				.andExpect(status().isForbidden());
+		update(owner, permissions, revoke).andExpect(status().isOk());
+		mvc.perform(get("/api/devices").session(session)).andExpect(status().isForbidden());
+
+		update(owner, statusPath, "{\"status\":\"BLOCKED\"}").andExpect(status().isOk());
+		mvc.perform(get("/api/auth/me").session(session)).andExpect(status().isForbidden());
+		session = new MockHttpSession();
+		login(subject).andExpect(status().isForbidden()).andExpect(jsonPath("$.error").value("FORBIDDEN"));
 	}
 
 	@Test
