@@ -1,0 +1,14 @@
+[Unit]
+Description=PrivateWorkSpace service health checks
+After=network-online.target pve-guests.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/pws-health.conf
+ExecStart=/usr/local/sbin/pws-health
+LogsDirectory=pws-health
+LogsDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=260
+Nice=10
