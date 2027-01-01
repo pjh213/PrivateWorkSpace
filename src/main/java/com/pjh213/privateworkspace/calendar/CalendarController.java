@@ -119,6 +119,13 @@ class CalendarController {
 		return value.token;
 	}
 
+	@GetMapping("/today")
+	ApiResponse<Events.Agenda> today(HttpSession session, Principal user) {
+		var now = Instant.now();
+		var page = google.events(token(session, user), "GET", "?" + form(Events.today(now)), null, null);
+		return ok(Events.agenda(Events.page(page), now));
+	}
+
 	@GetMapping("/events")
 	ApiResponse<Events.Page> list(HttpSession session, Principal user, @RequestParam String month,
 			@RequestParam(defaultValue = "") String page) {

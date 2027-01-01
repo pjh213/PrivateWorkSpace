@@ -121,6 +121,14 @@ class FileController {
 		return ok(true);
 	}
 
+	@GetMapping("/recent")
+	ApiResponse<List<Cloud.Recent>> recent(HttpSession session, Principal user) {
+		var link = link(session, user, true);
+		var request = cloud.request("/index.php/apps/files/api/v1/recent/")
+				.header("Authorization", link.auth).header("Accept", "application/json").GET();
+		return ok(Cloud.recent(cloud.data(request)));
+	}
+
 	@GetMapping("/list")
 	ApiResponse<List<Entry>> list(HttpSession session, Principal user, @RequestParam(defaultValue = "") String path) {
 		var link = link(session, user, true);

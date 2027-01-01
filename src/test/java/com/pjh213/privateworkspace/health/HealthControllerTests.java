@@ -38,10 +38,12 @@ class HealthControllerTests {
 		write(file, 10, "api");
 		var result = api.health().data();
 		assertFalse(result.stale());
+		assertEquals(result.samples().getFirst(), api.summary().data().latest());
 		assertFalse(result.samples().getFirst().checks().get("api"));
 		assertEquals(1, result.changes().size());
 		write(file, 900, "api");
 		assertTrue(api.health().data().stale());
+		assertTrue(api.summary().data().stale());
 	}
 
 	private void write(Path file, int age, String code) throws Exception {

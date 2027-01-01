@@ -79,4 +79,23 @@ class CalendarTests {
 		assertThrows(ResponseStatusException.class, () -> new Events.Edit("x", "", "2027-01-01T11:00",
 				"2027-01-01T10:00", false).body());
 	}
+
+	@Test
+	void todayUsesKoreanMidnightAndPrioritizesUpcomingEvents() {
+		var now = java.time.Instant.parse("2027-12-31T16:00:00Z");
+		assertEquals("2028-01-01T00:00:00+09:00", Events.today(now).get("timeMin"));
+		assertEquals("2028-01-02T00:00:00+09:00", Events.today(now).get("timeMax"));
+		var page = Events.page(mapper.readTree("""
+				{"items":[
+				  {"id":"day","start":{"date":"2028-01-01"},"end":{"date":"2028-01-02"}},
+				  {"id":"past","start":{"dateTime":"2027-12-31T15:00:00Z"},"end":{"dateTime":"2027-12-31T16:00:00Z"}},
+				  {"id":"next","summary":"회의","start":{"dateTime":"2027-12-31T17:00:00Z"},"end":{"dateTime":"2027-12-31T18:00:00Z"}}
+				]}
+				"""));
+		var agenda = Events.agenda(page, now);
+		assertTrue(agenda.more());
+		assertEquals(2, agenda.items().size());
+		assertTrue(agenda.items().getFirst().allDay());
+		assertEquals("회의", agenda.items().getLast().title());
+	}
 }
