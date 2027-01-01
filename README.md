@@ -145,3 +145,21 @@ await fetch('/api/devices/main/wake', {
 - /api/calendar 아래 GET status, POST connect, GET callback, POST disconnect로 연결합니다. GET events?month=YYYY-MM은 한국 시간으로 월과 겹치는 기본 캘린더 일정을 조회합니다. 응답의 next를 page에 전달하면 다음 페이지가 반환됩니다.
 - POST events 및 PUT events/{id}는 title, location, start, end, allDay를 받습니다. 날짜는 YYYY-MM-DD, 시각은 한국 기준 ISO 로컬 날짜와 시간입니다. 종일 종료일은 포함합니다. PUT과 DELETE에는 원본 etag를 If-Match로 전달합니다. 변경 요청에는 CSRF 헤더가 필요합니다.
 - 409는 변경 충돌, 424는 Google의 접근 거부, 428은 재연결 필요를 의미합니다.
+
+## 서버 자동 점검
+
+소유자 전용 GET /api/admin/health는 `/var/lib/pws-health/report.json`을 읽습니다. 경로는 PWS_HEALTH_REPORT로 설정할 수 있습니다. 파일 누락, 잘못된 형식, 용량 초과는 503으로 처리하며 마지막 결과가 12분을 넘으면 stale을 반환합니다. 점검 기록에 계정명, 파일명, 일정, 요청 경로와 원본 서비스 로그는 포함하지 않습니다.
+
+### 설치
+
+- Proxmox 호스트에서 ops/health/collect.py를 검토 후 /usr/local/sbin/pws-health에 모드 0700으로 설치합니다. pws-health.service 및 pws-health.timer는 /etc/systemd/system에 설치합니다. CI는 수집기를 자동 교체하지 않습니다.
+- 호스트 /etc/pws-health.conf에 PWS_HOST, NC_HOST(각각 포트와 프로토콜을 제외한 웹 및 파일 호스트명), USB_UUID(외장 파일시스템의 UUID)를 한 줄씩 설정하고 권한 0600을 적용합니다.
+- CT 100, 101, 102를 사용하는 구성입니다. 호스트 root의 SSH 별칭 rocky9, npm 및 등록한 호스트 키가 필요합니다. CT 100에 root 소유 /var/lib/pws-health 디렉터리(0755)를 준비합니다. 읽기 전용 요약은 임시 파일에 쓴 후 원자적으로 교체합니다.
+- systemctl daemon-reload 후 systemctl enable --now pws-health.timer 및 systemctl start pws-health로 시작합니다. python3 -B ops/health/test_collect.py로 전송 실패와 상태 변화 기록을 검증할 수 있습니다.
+
+### 장애 확인
+
+1. Proxmox에서 `systemctl list-timers pws-health.timer` 및 `journalctl -u pws-health -n 20`으로 점검 실행과 전송 결과를 확인합니다.
+2. `tail -n 3 /var/log/pws-health/$(date -u +%F).jsonl`로 최신 로컬 결과를 확인합니다. 날짜별 파일은 UTC 기준으로 최근 30일을 보관합니다. 점검은 5분 주기이며 웹에는 최근 24시간 최대 288회와 상태 변화 최대 200건을 제공합니다. 전송 장애 시 로컬 기록은 유지하고 다음 성공 시 다시 계산합니다.
+3. 12분을 넘긴 수집 공백, SSD 사용률 85% 이상, 인증서 14일 이하, Nextcloud 정기 작업 20분 이상 지연을 확인합니다. 서비스 오류 수는 특정 systemd 유닛에서 최근 5분간 ERROR 등 지정 문구와 일치하는 줄 수입니다. 독립적인 장애 건수나 전체 서버 오류 수와 다를 수 있습니다.
+4. 웹이 열리지 않을 때는 호스트의 로컬 로그에서 CT, 프록시, API, DB 순서로 확인합니다. Proxmox 자체가 꺼지면 점검도 중지됩니다. 원격 전원 제어나 자동 복구 동작은 실행하지 않습니다.
