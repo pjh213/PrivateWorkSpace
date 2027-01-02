@@ -200,24 +200,51 @@ class GoogleLoginTests {
 	}
 
 	@Test
+	void ownerCanAssignLoginAndRenameWithoutChangingIdentity() throws Exception {
+		var subject = UUID.randomUUID().toString();
+		var id = members.register(subject).id();
+		var path = "/api/admin/users/" + id;
+		login("owner-id").andExpect(redirectedUrl("/api/auth/me"));
+		update(session, path + "/status", """
+				{"status":"ACTIVE","cloudId":"../invalid"}
+				""").andExpect(status().isBadRequest());
+		String approval = """
+				{"status":"ACTIVE","cloudId":"friend01","displayName":"여름","quotaGb":7}
+				""";
+		update(session, path + "/status", approval).andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.displayName").value("여름"))
+				.andExpect(jsonPath("$.data.cloudId").value("friend01"));
+		var second = members.register(UUID.randomUUID().toString()).id();
+		update(session, "/api/admin/users/" + second + "/status", approval).andExpect(status().isConflict());
+		update(session, path + "/status", approval.replace("friend01", "friend02")).andExpect(status().isConflict());
+		update(session, path + "/permissions", """
+				{"permissions":["FILE_READ"],"displayName":"여름 친구"}
+				""").andExpect(status().isOk());
+		org.mockito.Mockito.verify(cloud).create("friend01", 7);
+		org.mockito.Mockito.verify(cloud).displayName("friend01", "여름 친구");
+		assertEquals("friend01", members.storage(subject).login());
+		assertEquals("여름 친구", members.storage(subject).displayName());
+	}
+
+	@Test
 	void failedApprovalRetainsReservationAndLocalBlockSurvivesOutage() {
 		var subject = UUID.randomUUID().toString();
 		var id = members.register(subject).id();
-		members.reserve(id);
+		members.reserve(id, null, null);
 		var failure = new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_GATEWAY);
 		org.mockito.Mockito.doThrow(failure).doNothing().when(cloud).provision(any(), org.mockito.ArgumentMatchers.eq(4));
 		org.junit.jupiter.api.Assertions.assertThrows(failure.getClass(),
-				() -> members.changeStatus(id, MemberService.Status.ACTIVE, 4));
+				() -> members.changeStatus(id, MemberService.Status.ACTIVE, 4, null));
 		assertEquals(MemberService.Status.PENDING, members.register(subject).status());
-		members.reserve(id);
-		members.changeStatus(id, MemberService.Status.ACTIVE, 4);
+		members.reserve(id, null, null);
+		members.changeStatus(id, MemberService.Status.ACTIVE, 4, null);
 		String login = members.storage(subject).login();
 		org.mockito.Mockito.verify(cloud, org.mockito.Mockito.times(2)).provision(login, 4);
 		org.mockito.Mockito.doThrow(failure).doNothing().when(cloud).enable(login, false);
-		var blocked = members.changeStatus(id, MemberService.Status.BLOCKED, null);
+		var blocked = members.changeStatus(id, MemberService.Status.BLOCKED, null, null);
 		assertEquals(true, blocked.disablePending());
 		assertEquals(false, members.allows(subject, null));
-		assertEquals(false, members.changeStatus(id, MemberService.Status.BLOCKED, null).disablePending());
+		assertEquals(false, members.changeStatus(id, MemberService.Status.BLOCKED, null, null).disablePending());
 	}
 
 	@Test

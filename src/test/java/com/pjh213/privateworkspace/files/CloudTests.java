@@ -52,7 +52,7 @@ class CloudTests {
 	void rejectsDifferentAccountAndRevokesUnexpectedGrant() {
 		var session = new MockHttpSession();
 		var members = mock(MemberService.class);
-		when(members.storage("member")).thenReturn(new MemberService.Storage("assigned", 5, false));
+		when(members.storage("member")).thenReturn(new MemberService.Storage("assigned", 5, false, null));
 		var json = new ObjectMapper();
 		var cloud = spy(new Cloud("https://cloud.example.org", json));
 		doReturn(json.readTree("""
