@@ -129,10 +129,12 @@ await fetch('/api/devices/main/wake', {
 
 ## Nextcloud 파일 API
 
+서버 환경 변수 `PWS_CONNECTION_KEY`에 32바이트 난수를 Base64로 인코딩해 설정합니다. 서버에서 한 번 생성하고 두 서비스가 같은 값을 사용합니다. DB와 분리해 보관하며 재시작이나 배포 때 바꾸지 않습니다. 키가 없으면 연결 시작은 503입니다. 키를 잃으면 기존 연결을 복원할 수 없습니다. Flyway V2가 service_connections 테이블을 추가합니다. AES-256-GCM으로 암호화할 때 사용자, 서비스, 연결 버전을 함께 검증합니다. 사이트 세션의 30분 제한은 유지합니다.
+
 서버 환경 변수 `NEXTCLOUD_URL`에 Nextcloud 루트의 HTTPS 주소를 설정합니다. 비워 두면 연결 시작 요청은 503입니다. 프록시에서 `PUT /api/files/upload`만 최대 100 MiB까지 허용하고 업로드 요청과 다운로드 응답의 버퍼링을 끕니다. 계정 비밀번호나 공용 토큰을 설정하지 않습니다.
 
 - 파일 권한이 하나 이상 있는 회원이 POST /api/files/connect로 Login Flow v2를 시작합니다. 브라우저에서 승인한 뒤 POST /api/files/confirm으로 교환합니다. GET /api/files/account로 연결 상태를 확인합니다.
-- 앱 비밀번호는 Google 사용자와 서버 세션에 묶입니다. POST /api/files/disconnect 또는 세션 종료 시 Nextcloud에서 앱 비밀번호 폐기를 시도합니다. 서버 강제 종료나 네트워크 장애 시 Nextcloud 개인 설정의 보안에서 남은 PrivateWorkSpace 세션을 삭제하세요.
+- 앱 비밀번호는 Google 사용자별로 암호화해 저장합니다. 로그아웃 후에도 연결은 유지됩니다. POST /api/files/disconnect는 모든 기기의 연결을 삭제하고 Nextcloud에서 앱 비밀번호 폐기를 시도합니다. 서버 강제 종료나 네트워크 장애 시 Nextcloud 개인 설정의 보안에서 남은 PrivateWorkSpace 세션을 삭제하세요.
 - FILE_READ는 GET list 및 download, FILE_UPLOAD는 PUT upload, FILE_DELETE는 POST delete, FILE_SHARE는 POST share에 사용합니다. 경로 기준은 /api/files입니다. 수정 요청에는 CSRF 헤더가 필요합니다.
 - 목록과 다운로드, 업로드 경로는 path 쿼리로 전달합니다. 업로드는 Content-Length가 있는 application/octet-stream이며 중복 이름은 거부합니다. 삭제는 JSON path, 공유는 path와 password를 받습니다. 공유 링크는 읽기 전용이며 7일 후 만료됩니다.
 - 개인 웹사이트 권한은 Nextcloud 자체 계정이나 발급된 공유 링크를 변경하지 않습니다. 접근을 완전히 중단하려면 Nextcloud의 계정, 앱 세션, 공유 링크도 점검합니다.
@@ -141,7 +143,7 @@ await fetch('/api/devices/main/wake', {
 
 - 같은 Google Cloud 프로젝트에서 Google Calendar API를 사용 설정하고 Google Auth Platform의 데이터 액세스에 `https://www.googleapis.com/auth/calendar.events.owned`를 등록합니다. 테스트 중이라면 소유자를 테스트 사용자로 추가합니다.
 - 기존 웹 클라이언트의 승인된 리디렉션 URI에 `GOOGLE_REDIRECT_URI`와 같은 출처의 `/api/calendar/callback`을 추가합니다. 로컬 기본값은 `http://localhost:8080/api/calendar/callback`입니다. 기존 로그인 콜백은 유지합니다. 프록시는 이 요청을 백엔드로 전달하고 쿼리와 승인 코드를 로그에 남기지 않아야 합니다.
-- 기존 Google 로그인은 openid만 요청합니다. OWNER가 별도로 연결할 때 state와 PKCE를 사용하고 승인 계정의 sub를 대조합니다. 현재 세션에만 액세스 토큰을 보관하며 갱신 토큰과 일정은 DB에 저장하지 않습니다. 연결을 해제해도 Google 계정에서 승인한 앱 권한은 남습니다.
+- 기존 Google 로그인은 openid만 요청합니다. OWNER가 별도로 연결할 때 state와 PKCE를 사용하고 승인 계정의 sub를 대조합니다. 최초 연결 시 offline 승인을 받습니다. 액세스 토큰은 세션에, 갱신 토큰은 DB에 암호화해 저장합니다. 일정은 저장하지 않습니다. 외부 테스트 앱은 갱신 토큰이 7일 후 만료될 수 있습니다. 연결 해제 시 모든 기기의 저장된 연결을 삭제합니다. 연결을 해제해도 Google 계정에서 승인한 앱 권한은 남습니다.
 - /api/calendar 아래 GET status, POST connect, GET callback, POST disconnect로 연결합니다. GET events?month=YYYY-MM은 한국 시간으로 월과 겹치는 기본 캘린더 일정을 조회합니다. 응답의 next를 page에 전달하면 다음 페이지가 반환됩니다.
 - POST events 및 PUT events/{id}는 title, location, start, end, allDay를 받습니다. 날짜는 YYYY-MM-DD, 시각은 한국 기준 ISO 로컬 날짜와 시간입니다. 종일 종료일은 포함합니다. PUT과 DELETE에는 원본 etag를 If-Match로 전달합니다. 변경 요청에는 CSRF 헤더가 필요합니다.
 - 409는 변경 충돌, 424는 Google의 접근 거부, 428은 재연결 필요를 의미합니다.
@@ -166,7 +168,7 @@ await fetch('/api/devices/main/wake', {
 
 ## 대시보드 요약
 
-각 카드는 독립적으로 조회합니다. Google과 Nextcloud는 기존 세션의 연결을 사용하며 연결이 없거나 만료되면 428을 반환합니다. 별도 환경 변수나 DB 마이그레이션은 없습니다.
+각 카드는 독립적으로 조회합니다. Google과 Nextcloud는 로그인한 사용자의 저장된 연결을 사용하며 연결이 없거나 만료되면 428을 반환합니다.
 
 - GET /api/calendar/today는 소유자만 호출할 수 있습니다. 한국 시간 자정부터 다음 날 자정까지 걸치는 Google 기본 캘린더의 첫 페이지(최대 250건)에서 종일 및 진행 중·예정 일정을 우선해 최대 3개 표시합니다. 모두 끝났으면 마지막 3개를 반환합니다. more가 참이면 캘린더에서 나머지 일정을 확인합니다.
 - GET /api/files/recent는 FILE_READ 권한이 필요합니다. 로그인한 Nextcloud 계정의 최근 파일 API에서 폴더를 제외하고 수정 시각 기준 최신 3개의 이름, 상대 경로, 수정 시각(ms)을 반환합니다. Nextcloud 35의 files 앱 API를 사용합니다.
