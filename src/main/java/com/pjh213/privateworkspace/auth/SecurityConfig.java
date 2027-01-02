@@ -52,6 +52,10 @@ class SecurityConfig {
 							.access(allowed(Permission.FILE_READ))
 						.requestMatchers(HttpMethod.PUT, "/api/files/upload")
 							.access(allowed(Permission.FILE_UPLOAD))
+						.requestMatchers(HttpMethod.POST, "/api/files/folder")
+							.access(fileChanges(false))
+						.requestMatchers(HttpMethod.POST, "/api/files/move")
+							.access(fileChanges(true))
 						.requestMatchers(HttpMethod.POST, "/api/files/delete")
 							.access(allowed(Permission.FILE_DELETE))
 						.requestMatchers(HttpMethod.POST, "/api/files/share")
@@ -92,6 +96,19 @@ class SecurityConfig {
 					}));
 		}
 		return http.build();
+	}
+
+	private AuthorizationManager<RequestAuthorizationContext> fileChanges(boolean move) {
+		return (supplier, context) -> {
+			var user = supplier.get();
+			if (user.getAuthorities().stream().anyMatch(a -> "ROLE_OWNER".equals(a.getAuthority())))
+				return new AuthorizationDecision(true);
+			if (user.getAuthorities().stream().noneMatch(a -> "ROLE_MEMBER".equals(a.getAuthority()))
+					|| !members.allows(user.getName(), null)) return new AuthorizationDecision(false);
+			var grants = members.permissions(user.getName());
+			return new AuthorizationDecision(grants.contains(Permission.FILE_READ)
+					&& grants.contains(Permission.FILE_UPLOAD) && (!move || grants.contains(Permission.FILE_DELETE)));
+		};
 	}
 
 	private AuthorizationManager<RequestAuthorizationContext> fileAccess() {

@@ -75,9 +75,13 @@ class FileController {
 			}
 		}
 
-		HttpRequest.Builder dav(String path) {
+		String davPath(String path) {
 			String root = "/remote.php/dav/files/" + encode(name) + "/";
-			return cloud.request(root + (path.isEmpty() ? "" : encode(path))).header("Authorization", auth);
+			return root + (path.isEmpty() ? "" : encode(path));
+		}
+
+		HttpRequest.Builder dav(String path) {
+			return cloud.request(davPath(path)).header("Authorization", auth);
 		}
 	}
 
@@ -170,7 +174,7 @@ class FileController {
 		var link = link(user);
 		var request = link.dav(path).header("Depth", "1").header("Content-Type", "application/xml")
 				.method("PROPFIND", ofString("""
-						<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/></d:prop></d:propfind>
+						<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getlastmodified/></d:prop></d:propfind>
 						"""));
 		return ok(parse(cloud.bytes(request), "/remote.php/dav/files/" + link.name + (path.isEmpty() ? "" : "/" + path)));
 	}
@@ -202,6 +206,43 @@ class FileController {
 					.header("Content-Type", "application/octet-stream").PUT(body));
 		}
 		return ok(true);
+	}
+
+	record Move(String path, String destination) {}
+
+	@PostMapping("/folder")
+	ApiResponse<Boolean> folder(Principal user, @RequestBody Target target) {
+		encode(target.path());
+		var request = link(user).dav(target.path()).method("MKCOL", noBody());
+		writeDav(request);
+		return ok(true);
+	}
+
+	@PostMapping("/move")
+	ApiResponse<Boolean> move(Principal user, @RequestBody Move move) {
+		encode(move.path());
+		encode(move.destination());
+		if (move.destination().equals(move.path()) || move.destination().startsWith(move.path() + "/"))
+			throw invalid();
+		var account = link(user);
+		var request = account.dav(move.path()).method("MOVE", noBody())
+				.header("Destination", cloud.origin + account.davPath(move.destination()))
+				.header("Overwrite", "F");
+		writeDav(request);
+		return ok(true);
+	}
+
+	private void writeDav(HttpRequest.Builder request) {
+		var response = cloud.send(request);
+		try (var body = response.body()) {
+			int status = response.statusCode();
+			if (status == 405 || status == 412) throw new ResponseStatusException(HttpStatus.CONFLICT);
+			check(status);
+			// Multi-status may contain per-resource errors.
+			if (status != 201 && status != 204) throw failed();
+		} catch (IOException ex) {
+			throw failed();
+		}
 	}
 
 	@PostMapping("/delete")

@@ -154,6 +154,9 @@ await fetch('/api/devices/main/wake', {
 - 파일 권한이 하나 이상 있는 회원이 POST /api/files/connect로 Login Flow v2를 시작합니다. 브라우저에서 승인한 뒤 POST /api/files/confirm으로 교환합니다. GET /api/files/account로 연결 상태를 확인합니다.
 - 앱 비밀번호는 Google 사용자별로 암호화해 저장합니다. 로그아웃 후에도 연결은 유지됩니다. POST /api/files/disconnect는 모든 기기의 연결을 삭제하고 Nextcloud에서 앱 비밀번호 폐기를 시도합니다. 서버 강제 종료나 네트워크 장애 시 Nextcloud 개인 설정의 보안에서 남은 PrivateWorkSpace 세션을 삭제하세요.
 - FILE_READ는 GET list 및 download, FILE_UPLOAD는 PUT upload, FILE_DELETE는 POST delete, FILE_SHARE는 POST share에 사용합니다. 경로 기준은 /api/files입니다. 수정 요청에는 CSRF 헤더가 필요합니다.
+- `POST /api/files/folder`는 `{"path":"문서/회의"}`처럼 한 단계씩 생성합니다. 조회와 업로드 권한이 필요합니다.
+- `POST /api/files/move`는 `{"path":"회의록.txt","destination":"문서/회의/회의록.txt"}`처럼 대상의 최종 이름까지 전달합니다. 같은 폴더 안에서 이름도 변경할 수 있습니다. 조회, 업로드, 삭제 권한이 모두 필요합니다.
+- 두 작업은 현재 사용자의 WebDAV 루트에서만 수행합니다. 서버가 Destination URL을 구성하고 Overwrite를 F로 지정합니다. 중복 이름은 409, 빈 경로·상위 경로·자기 하위로의 이동은 400입니다. 목록 응답의 modified는 WebDAV 수정 시각 문자열이며 없으면 null입니다.
 - 목록과 다운로드, 업로드 경로는 path 쿼리로 전달합니다. 업로드는 Content-Length가 있는 application/octet-stream이며 중복 이름은 거부합니다. 삭제는 JSON path, 공유는 path와 password를 받습니다. 공유 링크는 읽기 전용이며 7일 후 만료됩니다.
 - 개인 웹사이트 권한은 Nextcloud 자체 계정이나 발급된 공유 링크를 변경하지 않습니다. 접근을 완전히 중단하려면 Nextcloud의 계정, 앱 세션, 공유 링크도 점검합니다.
 
