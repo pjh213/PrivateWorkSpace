@@ -60,6 +60,18 @@ const headers = { [data.headerName]: data.token };
 await fetch('/api/auth/logout', { method: 'POST', headers });
 ```
 
+## Nextcloud 회원 자동 생성
+
+1. Nextcloud에 회원 전용 그룹을 만들고 별도의 일반 서비스 계정을 그 그룹의 그룹 관리자로 지정합니다. 서비스 계정과 기존 사용자는 관리 대상 그룹에 넣지 않습니다. 전역 관리 권한을 부여하지 않습니다.
+2. 모든 백엔드 인스턴스에 같은 `NEXTCLOUD_URL`, `PWS_CONNECTION_KEY`, `NC_MEMBER_GROUP`, `NC_MANAGER_USER`, `NC_MANAGER_PASSWORD`를 설정합니다. Nextcloud 35에서 계정 생성 시 비밀번호 확인을 요구하므로 전용 서비스 계정의 긴 임의 비밀번호를 관리자 전용 환경 파일로 전달합니다. HTTP 요청 본문이나 Authorization 헤더를 기록하지 않습니다.
+3. Flyway V3는 기존 권한을 복사하고 회원에 개별 계정 ID, 할당량, 설정 상태를 추가합니다. 기존 활성 회원의 수동 연결은 유지하며 할당량은 자동 생성된 계정만 관리합니다. CALENDAR 권한이 들어간 DB에 이전 앱을 적용하려면 먼저 해당 권한과 마이그레이션 호환성을 확인합니다.
+
+승인 시 1~10240 GB 정수 한도를 지정합니다. 최초 기본값은 5 GB이며 재승인 시 기존 값을 유지할 수 있습니다. 실제 디스크 용량을 예약하지 않습니다. 승인 전에 임의 계정 ID를 확정하여 통신 오류가 나도 같은 ID로 재시도합니다. 전용 그룹 하나에만 속하는 계정을 관리합니다. 실패하면 그룹과 권한을 확인하고 같은 회원을 다시 승인하세요.
+
+회원은 파일 권한이 있을 때 `GET /api/files/account`의 storage에서 본인 ID와 한도를 확인합니다. 최초 한 번 `POST /api/files/setup`으로 14~128자 비밀번호를 전송합니다. 서버는 Nextcloud에 전달하고 DB에는 설정 여부만 기록합니다. 이후 Login Flow v2로 배정된 ID를 승인합니다. 다른 ID로 승인하면 새 앱 비밀번호 폐기를 시도하고 422를 반환합니다.
+
+회원 차단 시 웹 접근 권한을 회수하고 자동 생성 계정을 비활성화합니다. Nextcloud 장애 시 disablePending을 표시합니다. 외부 접근이 남을 수 있으므로 복구 후 차단을 재시도합니다. 공유 링크는 별도로 확인합니다. 재승인하면 같은 계정을 활성화합니다. 파일 권한만 해제해도 Nextcloud 직접 로그인은 유지됩니다.
+
 ## 회원 승인과 권한
 
 소유자는 서버의 `GOOGLE_OWNER_SUB`로만 지정하며 회원 목록과 변경 대상에서 제외합니다. 일반 사용자는 로그인을 시도하면 `PENDING` 회원으로 등록됩니다. 이때 403 응답의 `error`는 `APPROVAL_PENDING`이고 `data`는 해당 신청의 UUID입니다. 신청자가 보낸 ID를 신뢰할 수 있는 연락 수단으로 확인한 뒤 목록과 대조해 승인합니다. 같은 계정으로 다시 시도해도 ID는 유지됩니다. 이메일이나 Google sub는 목록에 노출하지 않습니다.
@@ -67,13 +79,13 @@ await fetch('/api/auth/logout', { method: 'POST', headers });
 | 요청 | 사용 방법 |
 | --- | --- |
 | `GET /api/admin/users` | 소유자만 회원 ID, 상태, 등록 시각과 권한 조회 |
-| `PUT /api/admin/users/{id}/status` | `{"status":"ACTIVE"}` 승인 또는 `{"status":"BLOCKED"}` 차단 |
-| `PUT /api/admin/users/{id}/permissions` | `{"permissions":["FILE_READ","DEVICE_STATUS"]}`로 전체 교체. 빈 배열은 모두 회수 |
+| `PUT /api/admin/users/{id}/status` | `{"status":"ACTIVE","quotaGb":5}` 승인 또는 `{"status":"BLOCKED"}` 차단 |
+| `PUT /api/admin/users/{id}/permissions` | `{"permissions":["FILE_READ","CALENDAR"],"quotaGb":10}`로 전체 교체. 빈 배열은 모두 회수 |
 | `GET /api/auth/permissions` | 현재 계정에 허용된 기능 코드 조회 |
 
 PUT 요청에도 CSRF 헤더와 `Content-Type: application/json`이 필요합니다. 승인 후 다시 로그인하면 `/api/auth/me`가 `MEMBER`를 반환합니다. 차단 시 권한을 모두 회수하며 재승인하면 기본 권한으로 돌아갑니다. 이미 활성화된 회원의 승인을 반복해도 변경한 권한은 유지됩니다. 대기·차단 상태의 권한 교체는 409입니다.
 
-- 기본 권한은 `FILE_READ`, `FILE_UPLOAD`, `FILE_DELETE`입니다. 외부 링크 생성용 `FILE_SHARE`는 별도 부여합니다. 각 파일 요청에서 활성 상태와 해당 권한을 확인합니다.
+- 기본 권한은 `FILE_READ`, `FILE_UPLOAD`, `FILE_DELETE`, `CALENDAR`입니다. 외부 링크 생성용 `FILE_SHARE`는 별도 부여합니다. 각 파일 요청에서 활성 상태와 해당 권한을 확인합니다.
 - `DEVICE_STATUS`는 목록 및 상태 조회, `DEVICE_WAKE`는 전송만 허용합니다. 기존 세션도 다음 요청에서 변경된 권한과 차단 상태를 확인합니다.
 - 소유자 전용 관리 기능은 권한 코드로 부여할 수 없습니다. 새 API는 명시적으로 허용하기 전까지 소유자 전용입니다.
 
@@ -141,9 +153,9 @@ await fetch('/api/devices/main/wake', {
 
 ## Google Calendar
 
-- 같은 Google Cloud 프로젝트에서 Google Calendar API를 사용 설정하고 Google Auth Platform의 데이터 액세스에 `https://www.googleapis.com/auth/calendar.events.owned`를 등록합니다. 테스트 중이라면 소유자를 테스트 사용자로 추가합니다.
+- 같은 Google Cloud 프로젝트에서 Google Calendar API를 사용 설정하고 Google Auth Platform의 데이터 액세스에 `https://www.googleapis.com/auth/calendar.events.owned`를 등록합니다. 외부 테스트 중이라면 캘린더를 사용할 각 Google 계정을 테스트 사용자로 추가합니다.
 - 기존 웹 클라이언트의 승인된 리디렉션 URI에 `GOOGLE_REDIRECT_URI`와 같은 출처의 `/api/calendar/callback`을 추가합니다. 로컬 기본값은 `http://localhost:8080/api/calendar/callback`입니다. 기존 로그인 콜백은 유지합니다. 프록시는 이 요청을 백엔드로 전달하고 쿼리와 승인 코드를 로그에 남기지 않아야 합니다.
-- 기존 Google 로그인은 openid만 요청합니다. OWNER가 별도로 연결할 때 state와 PKCE를 사용하고 승인 계정의 sub를 대조합니다. 최초 연결 시 offline 승인을 받습니다. 액세스 토큰은 세션에, 갱신 토큰은 DB에 암호화해 저장합니다. 일정은 저장하지 않습니다. 외부 테스트 앱은 갱신 토큰이 7일 후 만료될 수 있습니다. 연결 해제 시 모든 기기의 저장된 연결을 삭제합니다. 연결을 해제해도 Google 계정에서 승인한 앱 권한은 남습니다.
+- 기존 Google 로그인은 openid만 요청합니다. 소유자나 CALENDAR 권한이 있는 회원이 별도로 연결할 때 state와 PKCE를 사용하고 승인 계정의 sub를 대조합니다. 최초 연결 시 offline 승인을 받습니다. 액세스 토큰은 세션에, 갱신 토큰은 DB에 암호화해 저장합니다. 일정은 저장하지 않습니다. 외부 테스트 앱은 갱신 토큰이 7일 후 만료될 수 있습니다. 연결 해제 시 모든 기기의 저장된 연결을 삭제합니다. 연결을 해제해도 Google 계정에서 승인한 앱 권한은 남습니다.
 - /api/calendar 아래 GET status, POST connect, GET callback, POST disconnect로 연결합니다. GET events?month=YYYY-MM은 한국 시간으로 월과 겹치는 기본 캘린더 일정을 조회합니다. 응답의 next를 page에 전달하면 다음 페이지가 반환됩니다.
 - POST events 및 PUT events/{id}는 title, location, start, end, allDay를 받습니다. 날짜는 YYYY-MM-DD, 시각은 한국 기준 ISO 로컬 날짜와 시간입니다. 종일 종료일은 포함합니다. PUT과 DELETE에는 원본 etag를 If-Match로 전달합니다. 변경 요청에는 CSRF 헤더가 필요합니다.
 - 409는 변경 충돌, 424는 Google의 접근 거부, 428은 재연결 필요를 의미합니다.
@@ -170,6 +182,6 @@ await fetch('/api/devices/main/wake', {
 
 각 카드는 독립적으로 조회합니다. Google과 Nextcloud는 로그인한 사용자의 저장된 연결을 사용하며 연결이 없거나 만료되면 428을 반환합니다.
 
-- GET /api/calendar/today는 소유자만 호출할 수 있습니다. 한국 시간 자정부터 다음 날 자정까지 걸치는 Google 기본 캘린더의 첫 페이지(최대 250건)에서 종일 및 진행 중·예정 일정을 우선해 최대 3개 표시합니다. 모두 끝났으면 마지막 3개를 반환합니다. more가 참이면 캘린더에서 나머지 일정을 확인합니다.
+- GET /api/calendar/today는 소유자와 CALENDAR 권한이 있는 회원이 자신의 일정만 조회합니다. 한국 시간 자정부터 다음 날 자정까지 걸치는 Google 기본 캘린더의 첫 페이지(최대 250건)에서 종일 및 진행 중·예정 일정을 우선해 최대 3개 표시합니다. 모두 끝났으면 마지막 3개를 반환합니다. more가 참이면 캘린더에서 나머지 일정을 확인합니다.
 - GET /api/files/recent는 FILE_READ 권한이 필요합니다. 로그인한 Nextcloud 계정의 최근 파일 API에서 폴더를 제외하고 수정 시각 기준 최신 3개의 이름, 상대 경로, 수정 시각(ms)을 반환합니다. Nextcloud 35의 files 앱 API를 사용합니다.
 - GET /api/admin/health/summary는 소유자만 호출할 수 있습니다. 상태 보고서 검증 후 최신 점검 결과와 지연 여부만 반환합니다.

@@ -48,6 +48,7 @@ class GoogleLoginTests {
 	@MockitoSpyBean GoogleOwnerService owners;
 	@Autowired ObjectMapper mapper;
 	@Autowired MemberService members;
+	@MockitoBean com.pjh213.privateworkspace.files.Provisioning cloud;
 
 	private MockMvc mvc;
 	private MockHttpSession session;
@@ -134,7 +135,7 @@ class GoogleLoginTests {
 		update(owner, permissions, wake).andExpect(status().isConflict());
 		update(owner, statusPath, active).andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.permissions", org.hamcrest.Matchers.containsInAnyOrder(
-						"FILE_READ", "FILE_UPLOAD", "FILE_DELETE")));
+						"FILE_READ", "FILE_UPLOAD", "FILE_DELETE", "CALENDAR")));
 		update(owner, permissions, "{\"permissions\":[\"OWNER\"]}").andExpect(status().isBadRequest());
 		update(owner, users + "/" + UUID.randomUUID() + "/status", active).andExpect(status().isNotFound());
 
@@ -147,17 +148,32 @@ class GoogleLoginTests {
 		mvc.perform(post(device).session(session).with(csrf()).header("X-Wake-Request", "true"))
 				.andExpect(status().isForbidden());
 
-		mvc.perform(get("/api/calendar/status").session(session)).andExpect(status().isForbidden());
+		mvc.perform(get("/api/calendar/status").session(session)).andExpect(status().isOk());
+		mvc.perform(post("/api/calendar/connect").session(session).with(csrf())).andExpect(status().isOk());
 		mvc.perform(get("/api/admin/health").session(session)).andExpect(status().isForbidden());
 		mvc.perform(get("/api/admin/health/summary").session(session)).andExpect(status().isForbidden());
-		mvc.perform(get("/api/calendar/today").session(session)).andExpect(status().isForbidden());
-		mvc.perform(post("/api/calendar/connect").session(session).with(csrf())).andExpect(status().isForbidden());
+		mvc.perform(get("/api/calendar/today").session(session)).andExpect(status().is(428));
+		mvc.perform(post("/api/calendar/connect").session(session)).andExpect(status().isForbidden());
 		mvc.perform(get("/api/files/account").session(session)).andExpect(status().isOk());
 		mvc.perform(get("/api/files/list").session(session)).andExpect(status().is(428));
 		mvc.perform(get("/api/files/recent").session(session)).andExpect(status().is(428));
 		mvc.perform(post("/api/files/connect").session(session)).andExpect(status().isForbidden());
 		mvc.perform(post("/api/files/share").session(session).with(csrf())).andExpect(status().isForbidden());
+		var account = members.storage(subject);
+		org.mockito.Mockito.verify(cloud).provision(account.login(), 5);
+		update(owner, statusPath, active).andExpect(status().isOk());
+		org.mockito.Mockito.verify(cloud).provision(account.login(), 5);
+		update(owner, permissions, "{\"permissions\":[\"FILE_READ\"],\"quotaGb\":0}").andExpect(status().isBadRequest());
+		update(owner, permissions, "{\"permissions\":[\"FILE_READ\"],\"quotaGb\":8}").andExpect(status().isOk());
+		org.mockito.Mockito.verify(cloud).quota(account.login(), 8);
+		mvc.perform(get("/api/files/account").session(session)).andExpect(jsonPath("$.data.storage.quotaGb").value(8));
+		for (int code : new int[]{200, 409}) {
+			mvc.perform(post("/api/files/setup").session(session).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+					.content("{\"password\":\"example-password-123!\"}")).andExpect(status().is(code));
+		}
+		org.mockito.Mockito.verify(cloud).password(account.login(), "example-password-123!");
 		update(owner, permissions, wake).andExpect(status().isOk());
+		mvc.perform(get("/api/calendar/status").session(session)).andExpect(status().isForbidden());
 		mvc.perform(get("/api/files/list").session(session)).andExpect(status().isForbidden());
 		mvc.perform(get("/api/files/recent").session(session)).andExpect(status().isForbidden());
 		mvc.perform(get("/api/files/account").session(session)).andExpect(status().isForbidden());
@@ -178,6 +194,30 @@ class GoogleLoginTests {
 		mvc.perform(get("/api/auth/me").session(session)).andExpect(status().isForbidden());
 		session = new MockHttpSession();
 		login(subject).andExpect(status().isForbidden()).andExpect(jsonPath("$.error").value("FORBIDDEN"));
+		org.mockito.Mockito.verify(cloud).enable(account.login(), false);
+		update(owner, statusPath, active).andExpect(jsonPath("$.data.quotaGb").value(8));
+		org.mockito.Mockito.verify(cloud).enable(account.login(), true);
+	}
+
+	@Test
+	void failedApprovalRetainsReservationAndLocalBlockSurvivesOutage() {
+		var subject = UUID.randomUUID().toString();
+		var id = members.register(subject).id();
+		members.reserve(id);
+		var failure = new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_GATEWAY);
+		org.mockito.Mockito.doThrow(failure).doNothing().when(cloud).provision(any(), org.mockito.ArgumentMatchers.eq(4));
+		org.junit.jupiter.api.Assertions.assertThrows(failure.getClass(),
+				() -> members.changeStatus(id, MemberService.Status.ACTIVE, 4));
+		assertEquals(MemberService.Status.PENDING, members.register(subject).status());
+		members.reserve(id);
+		members.changeStatus(id, MemberService.Status.ACTIVE, 4);
+		String login = members.storage(subject).login();
+		org.mockito.Mockito.verify(cloud, org.mockito.Mockito.times(2)).provision(login, 4);
+		org.mockito.Mockito.doThrow(failure).doNothing().when(cloud).enable(login, false);
+		var blocked = members.changeStatus(id, MemberService.Status.BLOCKED, null);
+		assertEquals(true, blocked.disablePending());
+		assertEquals(false, members.allows(subject, null));
+		assertEquals(false, members.changeStatus(id, MemberService.Status.BLOCKED, null).disablePending());
 	}
 
 	@Test

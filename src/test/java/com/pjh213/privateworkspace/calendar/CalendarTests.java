@@ -81,6 +81,20 @@ class CalendarTests {
 	}
 
 	@Test
+	void separateAccountsRefreshWithTheirOwnGrant() {
+		connections.add("first", Connections.Provider.CALENDAR, "token-one");
+		connections.add("second", Connections.Provider.CALENDAR, "token-two");
+		when(google.exchange(anyMap())).thenReturn(mapper.valueToTree(Map.of("access_token","access","expires_in",3600)));
+		assertTrue(api.status(session, () -> "first").data());
+		assertTrue(api.status(session, () -> "second").data());
+		verify(google).exchange(argThat(fields -> "token-one".equals(fields.get("refresh_token"))));
+		verify(google).exchange(argThat(fields -> "token-two".equals(fields.get("refresh_token"))));
+		api.disconnect(session, () -> "first");
+		assertNull(connections.find("first", Connections.Provider.CALENDAR));
+		assertNotNull(connections.find("second", Connections.Provider.CALENDAR));
+	}
+
+	@Test
 	void monthAndAllDayEndAreExclusiveInGoogle() {
 		assertEquals("2028-03-01T00:00:00+09:00", Events.query("2028-02", "").get("timeMax"));
 		var edit = new Events.Edit("휴일", "", "2028-02-29", "2028-02-29", true);

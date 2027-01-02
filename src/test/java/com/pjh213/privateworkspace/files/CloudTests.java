@@ -1,6 +1,7 @@
 package com.pjh213.privateworkspace.files;
 
 import com.pjh213.privateworkspace.connection.Connections;
+import com.pjh213.privateworkspace.member.MemberService;
 import java.util.List;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -48,6 +49,27 @@ class CloudTests {
 	}
 
 	@Test
+	void rejectsDifferentAccountAndRevokesUnexpectedGrant() {
+		var session = new MockHttpSession();
+		var members = mock(MemberService.class);
+		when(members.storage("member")).thenReturn(new MemberService.Storage("assigned", 5, false));
+		var json = new ObjectMapper();
+		var cloud = spy(new Cloud("https://cloud.example.org", json));
+		doReturn(json.readTree("""
+				{"login":"https://cloud.example.org/login/v2/flow/code","poll":{"token":"hidden"}}
+				"""), json.readTree("""
+				{"loginName":"other","appPassword":"test-only"}
+				""")).when(cloud).data(any());
+		doReturn(new byte[0]).when(cloud).bytes(any());
+		var controller = new FileController(cloud, connections, members);
+		controller.connect(session, () -> "member");
+		assertEquals(422, assertThrows(ResponseStatusException.class,
+				() -> controller.confirm(session, () -> "member")).getStatusCode().value());
+		assertNull(connections.find("member", Connections.Provider.NEXTCLOUD));
+		verify(cloud).bytes(argThat(req -> req.build().method().equals("DELETE")));
+	}
+
+	@Test
 	void credentialsSurviveLogoutUntilExplicitDisconnect() throws Exception {
 		var session = new MockHttpSession();
 		var json = new ObjectMapper();
@@ -58,7 +80,7 @@ class CloudTests {
 				{"loginName":"alice","appPassword":"test-only"}
 				""")).when(cloud).data(any());
 		doReturn(new byte[0]).when(cloud).bytes(any());
-		var controller = new FileController(cloud, connections);
+		var controller = new FileController(cloud, connections, mock(MemberService.class));
 		var login = controller.connect(session, () -> "subject");
 		assertEquals("https://cloud.example.org/login/v2/flow/code", login.data());
 		var account = controller.confirm(session, () -> "subject");
