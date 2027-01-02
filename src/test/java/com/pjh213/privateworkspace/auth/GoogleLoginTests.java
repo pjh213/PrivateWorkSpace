@@ -159,6 +159,15 @@ class GoogleLoginTests {
 		mvc.perform(get("/api/files/recent").session(session)).andExpect(status().is(428));
 		mvc.perform(post("/api/files/connect").session(session)).andExpect(status().isForbidden());
 		mvc.perform(post("/api/files/share").session(session).with(csrf())).andExpect(status().isForbidden());
+		String item = "{\"path\":\"a\",\"destination\":\"b\"}";
+		for (String path : new String[]{"/api/files/folder", "/api/files/move"}) {
+			mvc.perform(post(path).session(session)).andExpect(status().isForbidden());
+			mvc.perform(post(path).session(session).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+					.content(item)).andExpect(status().is(428));
+		}
+		update(owner, permissions, "{\"permissions\":[\"FILE_READ\",\"FILE_UPLOAD\"]}").andExpect(status().isOk());
+		mvc.perform(post("/api/files/move").session(session).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+				.content(item)).andExpect(status().isForbidden());
 		var account = members.storage(subject);
 		org.mockito.Mockito.verify(cloud).provision(account.login(), 5);
 		update(owner, statusPath, active).andExpect(status().isOk());

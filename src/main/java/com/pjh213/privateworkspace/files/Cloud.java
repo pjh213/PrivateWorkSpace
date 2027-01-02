@@ -137,7 +137,7 @@ final class Cloud {
 				.limit(3).toList();
 	}
 
-	record Entry(String name, boolean folder, long size) {}
+	record Entry(String name, boolean folder, long size, String modified) {}
 
 	static List<Entry> parse(byte[] xml, String parent) {
 		try {
@@ -156,10 +156,12 @@ final class Cloud {
 				if (!path.startsWith(parent + "/")) continue;
 				String name = path.substring(parent.length() + 1);
 				if (name.isBlank() || name.contains("/")) continue;
+				var modified = row.getElementsByTagNameNS("DAV:", "getlastmodified").item(0);
 				var size = row.getElementsByTagNameNS("DAV:", "getcontentlength").item(0);
 				boolean folder = row.getElementsByTagNameNS("DAV:", "collection").getLength() > 0;
 				entries.add(new Entry(name, folder, size == null || size.getTextContent().isBlank()
-						? 0 : Long.parseLong(size.getTextContent())));
+						? 0 : Long.parseLong(size.getTextContent()),
+						modified == null ? null : modified.getTextContent()));
 			}
 			return entries;
 		} catch (Exception ex) {

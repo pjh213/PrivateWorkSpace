@@ -34,11 +34,44 @@ class CloudTests {
 				  <d:response><d:href>/files/me/dir/</d:href><d:collection/></d:response>
 				  <d:response><d:href>/files/me/dir/nested</d:href></d:response>
 				  <d:response><d:href>/files/other/private</d:href></d:response>
-				  <d:response><d:href>/files/me/%ED%95%9C%20a.txt</d:href><d:getcontentlength>42</d:getcontentlength></d:response>
+				  <d:response><d:href>/files/me/%ED%95%9C%20a.txt</d:href><d:getcontentlength>42</d:getcontentlength><d:getlastmodified>Sun, 01 Jan 2023 00:00:00 GMT</d:getlastmodified></d:response>
 				</d:multistatus>
 				""";
-		assertEquals(List.of(new Cloud.Entry("dir", true, 0), new Cloud.Entry("한 a.txt", false, 42)),
+		assertEquals(List.of(new Cloud.Entry("dir", true, 0, null), new Cloud.Entry("한 a.txt", false, 42, "Sun, 01 Jan 2023 00:00:00 GMT")),
 				Cloud.parse(xml.getBytes(UTF_8), "/files/me"));
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void fileOrganizationStaysWithinAccountAndNeverReplacesDestination() {
+		var cloud = spy(new Cloud("https://cloud.example.org", new ObjectMapper()));
+		var api = new FileController(cloud, connections, mock(MemberService.class));
+		java.security.Principal user = () -> "organizer";
+		connections.add(user.getName(), Connections.Provider.NEXTCLOUD, cloud.origin + "\nalice\nBasic sample");
+		for (String dest : List.of("", "/x", "../x", "docs", "docs/sub", "x/../y")) {
+			assertThrows(ResponseStatusException.class, () -> api.move(user, new FileController.Move("docs", dest)));
+		}
+		assertThrows(ResponseStatusException.class, () -> api.folder(user, new FileController.Target("")));
+		verify(cloud, never()).send(any());
+		java.net.http.HttpResponse<java.io.InputStream> response = mock(java.net.http.HttpResponse.class);
+		when(response.body()).thenAnswer(i -> java.io.InputStream.nullInputStream());
+		when(response.statusCode()).thenReturn(201, 201, 412, 405, 207);
+		doReturn(response).when(cloud).send(any());
+		api.folder(user, new FileController.Target("한 글"));
+		var move = new FileController.Move("file.txt", "한 글/a #.txt");
+		api.move(user, move);
+		var requests = org.mockito.ArgumentCaptor.forClass(HttpRequest.Builder.class);
+		verify(cloud, times(2)).send(requests.capture());
+		assertEquals("MKCOL", requests.getAllValues().getFirst().build().method());
+		var sent = requests.getValue().build();
+		assertEquals("MOVE", sent.method());
+		assertEquals("F", sent.headers().firstValue("Overwrite").orElseThrow());
+		assertEquals("https://cloud.example.org/remote.php/dav/files/alice/%ED%95%9C%20%EA%B8%80/a%20%23.txt",
+				sent.headers().firstValue("Destination").orElseThrow());
+		assertEquals(409, assertThrows(ResponseStatusException.class, () -> api.move(user, move)).getStatusCode().value());
+		assertEquals(409, assertThrows(ResponseStatusException.class, () ->
+				api.folder(user, new FileController.Target("docs"))).getStatusCode().value());
+		assertEquals(502, assertThrows(ResponseStatusException.class, () -> api.move(user, move)).getStatusCode().value());
 	}
 
 	@Test
