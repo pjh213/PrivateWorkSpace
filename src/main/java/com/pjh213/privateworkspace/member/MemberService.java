@@ -1,6 +1,7 @@
 package com.pjh213.privateworkspace.member;
 
 import java.time.OffsetDateTime;
+import com.pjh213.privateworkspace.files.Provisioning;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -18,11 +19,16 @@ import org.springframework.web.server.ResponseStatusException;
 public class MemberService {
 
 	public enum Status { PENDING, ACTIVE, BLOCKED }
-	public record Member(UUID id, Status status, OffsetDateTime createdAt, Set<Permission> permissions) {}
+	public record Member(UUID id, Status status, OffsetDateTime createdAt, Set<Permission> permissions,
+			Integer quotaGb, boolean disablePending) {}
+	public record Storage(String login, Integer quotaGb, boolean needsPassword) {}
 
 	private final JdbcClient db;
 
-	public MemberService(JdbcClient db) {
+	private final Provisioning cloud;
+
+	public MemberService(JdbcClient db, Provisioning cloud) {
+		this.cloud = cloud;
 		this.db = db;
 	}
 
@@ -50,7 +56,7 @@ public class MemberService {
 	}
 
 	private static final String SELECT_MEMBERS = """
-			SELECT m.id, m.status, m.created_at, p.permission
+			SELECT m.id, m.status, m.created_at, m.quota_gb, m.disable_pending, p.permission
 			FROM members m LEFT JOIN member_permissions p ON p.member_id = m.id
 			""";
 
@@ -60,7 +66,8 @@ public class MemberService {
 			UUID id = rs.getObject("id", UUID.class);
 			if (!users.containsKey(id)) {
 				users.put(id, new Member(id, Status.valueOf(rs.getString("status")),
-						rs.getObject("created_at", OffsetDateTime.class), EnumSet.noneOf(Permission.class)));
+						rs.getObject("created_at", OffsetDateTime.class), EnumSet.noneOf(Permission.class),
+						rs.getObject("quota_gb", Integer.class), rs.getBoolean("disable_pending")));
 			}
 			String permission = rs.getString("permission");
 			if (permission != null) {
@@ -78,27 +85,79 @@ public class MemberService {
 		return db.sql(SELECT_MEMBERS + " WHERE m.id = ?").param(id).query(READ_MEMBERS).getFirst();
 	}
 
+	// Commit the random ID before calling Nextcloud so retries always target the same account.
+	public void reserve(UUID id) {
+		db.sql("UPDATE members SET cloud_id=? WHERE id=? AND cloud_id IS NULL")
+				.params("pws-" + UUID.randomUUID().toString().replace("-", ""), id).update();
+	}
+
+	private String login(UUID id) {
+		return db.sql("SELECT cloud_id FROM members WHERE id=?").param(id).query(String.class).single();
+	}
+
 	@Transactional
-	public Member changeStatus(UUID id, Status target) {
-		if (target == Status.PENDING) {
-			throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-		}
-		Status current = lock(id);
-		if (current != target) {
-			db.sql("UPDATE members SET status = ? WHERE id = ?").params(target.name(), id).update();
-			replace(id, target == Status.ACTIVE
-					? EnumSet.of(Permission.FILE_READ, Permission.FILE_UPLOAD, Permission.FILE_DELETE) : Set.of());
+	public Member changeStatus(UUID id, Status target, Integer quota) {
+		if (target == Status.PENDING) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+		var current = lock(id);
+		var member = find(id);
+		if (target == Status.ACTIVE) {
+			if (current == target) return member;
+			int gb = quota != null ? quota : member.quotaGb == null ? 5 : member.quotaGb;
+			String name = login(id);
+			if (member.quotaGb == null) cloud.provision(name, gb);
+			else {
+				cloud.quota(name, gb);
+				cloud.enable(name, true);
+			}
+			db.sql("UPDATE members SET status='ACTIVE', quota_gb=?, disable_pending=FALSE WHERE id=?")
+					.params(gb, id).update();
+			replace(id, EnumSet.of(Permission.FILE_READ, Permission.FILE_UPLOAD, Permission.FILE_DELETE, Permission.CALENDAR));
+		} else {
+			boolean pending = false;
+			if (member.quotaGb != null) {
+				try {
+					cloud.enable(login(id), false);
+				} catch (ResponseStatusException ex) {
+					// Local blocking must still succeed during a Nextcloud outage.
+					pending = true;
+				}
+			}
+			db.sql("UPDATE members SET status='BLOCKED', disable_pending=? WHERE id=?").params(pending, id).update();
+			replace(id, Set.of());
 		}
 		return find(id);
 	}
 
 	@Transactional
-	public Member changePermissions(UUID id, Set<Permission> permissions) {
-		if (lock(id) != Status.ACTIVE) {
-			throw new ResponseStatusException(HttpStatus.CONFLICT);
+	public Member changePermissions(UUID id, Set<Permission> permissions, Integer quota) {
+		if (lock(id) != Status.ACTIVE) throw new ResponseStatusException(HttpStatus.CONFLICT);
+		var member = find(id);
+		if (quota != null && !quota.equals(member.quotaGb)) {
+			if (member.quotaGb == null) throw new ResponseStatusException(HttpStatus.CONFLICT);
+			cloud.quota(login(id), quota);
+			db.sql("UPDATE members SET quota_gb=? WHERE id=?").params(quota, id).update();
 		}
 		replace(id, permissions);
 		return find(id);
+	}
+
+	public Storage storage(String subject) {
+		return db.sql("SELECT cloud_id,quota_gb,password_ready FROM members WHERE google_sub=? AND status='ACTIVE' AND quota_gb IS NOT NULL")
+				.param(subject).query((rs, i) -> new Storage(rs.getString(1), rs.getInt(2), !rs.getBoolean(3)))
+				.optional().orElse(null);
+	}
+
+	@Transactional
+	public void initialize(String subject, String password) {
+		String name = db.sql("""
+				SELECT cloud_id FROM members WHERE google_sub=? AND status='ACTIVE' AND quota_gb IS NOT NULL
+				AND password_ready=FALSE FOR UPDATE
+				""").param(subject).query(String.class).optional()
+				.orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT));
+		if (permissions(subject).stream().noneMatch(p -> p.name().startsWith("FILE_")))
+			throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+		cloud.password(name, password);
+		db.sql("UPDATE members SET password_ready=TRUE WHERE cloud_id=?").param(name).update();
 	}
 
 	private Status lock(UUID id) {

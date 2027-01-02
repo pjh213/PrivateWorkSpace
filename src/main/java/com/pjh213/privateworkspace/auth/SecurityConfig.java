@@ -43,6 +43,7 @@ class SecurityConfig {
 		http.authorizeHttpRequests(auth -> auth
 						.requestMatchers(HttpMethod.GET, "/api/auth/me", "/api/auth/csrf", "/api/auth/permissions")
 							.access(allowed(null))
+						.requestMatchers("/api/calendar/**").access(allowed(Permission.CALENDAR))
 						.requestMatchers(HttpMethod.GET, "/api/devices", "/api/devices/*/status")
 							.access(allowed(Permission.DEVICE_STATUS))
 						.requestMatchers(HttpMethod.POST, "/api/devices/*/wake")
@@ -55,7 +56,7 @@ class SecurityConfig {
 							.access(allowed(Permission.FILE_DELETE))
 						.requestMatchers(HttpMethod.POST, "/api/files/share")
 							.access(allowed(Permission.FILE_SHARE))
-						.requestMatchers("/api/files/account", "/api/files/connect",
+						.requestMatchers("/api/files/account", "/api/files/setup", "/api/files/connect",
 								"/api/files/confirm", "/api/files/disconnect")
 							.access(fileAccess())
 						.anyRequest().hasRole("OWNER"))

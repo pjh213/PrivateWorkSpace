@@ -1,5 +1,6 @@
 package com.pjh213.privateworkspace.files;
 
+import com.pjh213.privateworkspace.member.MemberService;
 import java.io.IOException;
 import java.net.http.HttpRequest;
 import java.security.Principal;
@@ -30,12 +31,27 @@ class FileController {
 
 	private final Connections connections;
 
-	FileController(Cloud cloud, Connections connections) {
+	private final MemberService members;
+
+	FileController(Cloud cloud, Connections connections, MemberService members) {
+		this.members = members;
 		this.connections = connections;
 		this.cloud = cloud;
 	}
 
-	record Account(String name, boolean pending) {}
+	record Account(String name, boolean pending, MemberService.Storage storage) {}
+	record Setup(String password) {
+		@Override public String toString() { return "Setup[redacted]"; }
+	}
+
+	@PostMapping("/setup")
+	ApiResponse<Boolean> setup(Principal user, @RequestBody Setup setup) {
+		var password = setup.password();
+		if (password == null || password.isBlank() || password.length() < 14 || password.length() > 128)
+			throw invalid();
+		members.initialize(user.getName(), password);
+		return ok(true);
+	}
 	record Target(String path) {}
 	record Share(String path, String password) {}
 
@@ -81,13 +97,16 @@ class FileController {
 	ApiResponse<Account> account(HttpSession session, Principal user) {
 		var saved = connections.find(user.getName(), NEXTCLOUD);
 		var pending = (Pending) session.getAttribute(KEY);
-		return ok(saved != null ? new Account(restore(saved).name, false)
-				: new Account(null, pending != null && pending.subject.equals(user.getName())));
+		var storage = members.storage(user.getName());
+		return ok(saved != null ? new Account(restore(saved).name, false, storage)
+				: new Account(null, pending != null && pending.subject.equals(user.getName()), storage));
 	}
 
 	@PostMapping("/connect")
 	ApiResponse<String> connect(HttpSession session, Principal user) {
 		connections.requireKey();
+		var storage = members.storage(user.getName());
+		if (storage != null && storage.needsPassword()) throw new ResponseStatusException(HttpStatus.CONFLICT);
 		if (connections.find(user.getName(), NEXTCLOUD) != null) throw new ResponseStatusException(HttpStatus.CONFLICT);
 		var result = cloud.data(cloud.request("/index.php/login/v2").POST(noBody()));
 		String login = result.path("login").asString("");
@@ -112,13 +131,18 @@ class FileController {
 			if (name.isBlank() || name.contains("/") || name.contains(":") || name.contains("\n") || pass.isBlank())
 				throw failed();
 			var link = new Link(name, basic(name, pass));
+			var storage = members.storage(user.getName());
+			if (storage != null && (!storage.login().equals(name) || storage.needsPassword())) {
+				link.revoke();
+				throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT);
+			}
 			try {
 				connections.add(user.getName(), NEXTCLOUD, cloud.origin + "\n" + name + "\n" + link.auth);
 			} catch (RuntimeException ex) {
 				link.revoke();
 				throw ex;
 			}
-			return ok(new Account(name, false));
+			return ok(new Account(name, false, storage));
 		}
 	}
 
