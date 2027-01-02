@@ -149,13 +149,17 @@ class GoogleLoginTests {
 
 		mvc.perform(get("/api/calendar/status").session(session)).andExpect(status().isForbidden());
 		mvc.perform(get("/api/admin/health").session(session)).andExpect(status().isForbidden());
+		mvc.perform(get("/api/admin/health/summary").session(session)).andExpect(status().isForbidden());
+		mvc.perform(get("/api/calendar/today").session(session)).andExpect(status().isForbidden());
 		mvc.perform(post("/api/calendar/connect").session(session).with(csrf())).andExpect(status().isForbidden());
 		mvc.perform(get("/api/files/account").session(session)).andExpect(status().isOk());
 		mvc.perform(get("/api/files/list").session(session)).andExpect(status().is(428));
+		mvc.perform(get("/api/files/recent").session(session)).andExpect(status().is(428));
 		mvc.perform(post("/api/files/connect").session(session)).andExpect(status().isForbidden());
 		mvc.perform(post("/api/files/share").session(session).with(csrf())).andExpect(status().isForbidden());
 		update(owner, permissions, wake).andExpect(status().isOk());
 		mvc.perform(get("/api/files/list").session(session)).andExpect(status().isForbidden());
+		mvc.perform(get("/api/files/recent").session(session)).andExpect(status().isForbidden());
 		mvc.perform(get("/api/files/account").session(session)).andExpect(status().isForbidden());
 		mvc.perform(put("/api/files/upload").session(session).with(csrf())).andExpect(status().isForbidden());
 		mvc.perform(post("/api/files/delete").session(session).with(csrf())).andExpect(status().isForbidden());
@@ -202,6 +206,8 @@ class GoogleLoginTests {
 	void calendarRequiresOwnerAndCsrf() throws Exception {
 		mvc.perform(get("/api/calendar/status")).andExpect(status().isUnauthorized());
 		mvc.perform(get("/api/admin/health")).andExpect(status().isUnauthorized());
+		mvc.perform(get("/api/admin/health/summary")).andExpect(status().isUnauthorized());
+		mvc.perform(get("/api/calendar/today")).andExpect(status().isUnauthorized());
 		login("owner-id").andExpect(redirectedUrl("/api/auth/me"));
 		mvc.perform(get("/api/calendar/status").session(session)).andExpect(jsonPath("$.data").value(false));
 		mvc.perform(post("/api/calendar/connect").session(session)).andExpect(status().isForbidden());

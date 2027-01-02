@@ -73,4 +73,21 @@ class CloudTests {
 		assertEquals("DELETE", captor.getValue().build().method());
 		assertEquals("/ocs/v2.php/core/apppassword", captor.getValue().build().uri().getPath());
 	}
+
+	@Test
+	void recentFilesExcludeDirectoriesAndUnsafePathsAndSortByModification() {
+		var json = new ObjectMapper().readTree("""
+				{"files":[
+				  {"name":"a","path":"/","type":"file","mtime":1},
+				  {"name":"폴더","path":"/","type":"dir","mtime":9},
+				  {"name":"secret","path":"/..","type":"file","mtime":10},
+				  {"name":"b","path":"/","type":"file","mtime":2},
+				  {"name":"사진 #1.jpg","path":"/여행","type":"file","mtime":4},
+				  {"name":"c","path":"/","type":"file","mtime":3}
+				]}
+				""");
+		assertEquals(List.of("여행/사진 #1.jpg","c","b"),
+				Cloud.recent(json).stream().map(Cloud.Recent::path).toList());
+		assertThrows(ResponseStatusException.class, () -> Cloud.recent(json.path("files")));
+	}
 }

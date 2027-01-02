@@ -43,6 +43,14 @@ class HealthController {
 	record Report(List<Sample> samples, List<Change> changes) {}
 	record Result(boolean stale, List<Sample> samples, List<Change> changes) {}
 
+	record Summary(boolean stale, Sample latest) {}
+
+	@GetMapping("/api/admin/health/summary")
+	ApiResponse<Summary> summary() {
+		var result = health().data();
+		return ApiResponse.ok(new Summary(result.stale, result.samples.getFirst()));
+	}
+
 	@GetMapping("/api/admin/health")
 	ApiResponse<Result> health() {
 		if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw unavailable();

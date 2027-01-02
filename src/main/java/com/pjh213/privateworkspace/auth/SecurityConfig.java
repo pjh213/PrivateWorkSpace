@@ -47,7 +47,7 @@ class SecurityConfig {
 							.access(allowed(Permission.DEVICE_STATUS))
 						.requestMatchers(HttpMethod.POST, "/api/devices/*/wake")
 							.access(allowed(Permission.DEVICE_WAKE))
-						.requestMatchers(HttpMethod.GET, "/api/files/list", "/api/files/download")
+						.requestMatchers(HttpMethod.GET, "/api/files/list", "/api/files/download", "/api/files/recent")
 							.access(allowed(Permission.FILE_READ))
 						.requestMatchers(HttpMethod.PUT, "/api/files/upload")
 							.access(allowed(Permission.FILE_UPLOAD))

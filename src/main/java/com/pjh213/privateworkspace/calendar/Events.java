@@ -24,16 +24,36 @@ final class Events {
 		if (!month.matches("[1-9][0-9]{3}-[0-9]{2}") || page.length() > 2048) throw invalid();
 		try {
 			var start = YearMonth.parse(month).atDay(1).atStartOfDay(SEOUL);
-			var params = new HashMap<>(Map.of("singleEvents", "true", "orderBy", "startTime",
-					"timeMin", start.toOffsetDateTime().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
-					"timeMax", start.plusMonths(1).toOffsetDateTime().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
-					"timeZone", SEOUL.getId(), "maxResults", "250",
-					"fields", "nextPageToken,items(id,etag,summary,location,start,end,recurringEventId,eventType,locked)"));
+			var params = range(start, start.plusMonths(1));
 			if (!page.isEmpty()) params.put("pageToken", page);
 			return params;
 		} catch (DateTimeException ex) {
 			throw invalid();
 		}
+	}
+
+	private static Map<String, String> range(ZonedDateTime start, ZonedDateTime end) {
+		return new HashMap<>(Map.of("singleEvents", "true", "orderBy", "startTime",
+				"timeMin", start.toOffsetDateTime().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+				"timeMax", end.toOffsetDateTime().format(DateTimeFormatter.ISO_OFFSET_DATE_TIME),
+				"timeZone", SEOUL.getId(), "maxResults", "250",
+				"fields", "nextPageToken,items(id,etag,summary,location,start,end,recurringEventId,eventType,locked)"));
+	}
+
+	static Map<String, String> today(Instant now) {
+		var start = now.atZone(SEOUL).toLocalDate().atStartOfDay(SEOUL);
+		return range(start, start.plusDays(1));
+	}
+
+	record Preview(String title, String start, String end, boolean allDay) {}
+	record Agenda(List<Preview> items, boolean more) {}
+
+	static Agenda agenda(Page page, Instant now) {
+		String localNow = now.atZone(SEOUL).format(LOCAL);
+		var upcoming = page.items.stream().filter(e -> e.allDay || e.end.compareTo(localNow) > 0).toList();
+		var selected = upcoming.isEmpty() ? page.items.subList(Math.max(0, page.items.size() - 3), page.items.size()) : upcoming;
+		var items = selected.stream().limit(3).map(e -> new Preview(e.title, e.start, e.end, e.allDay)).toList();
+		return new Agenda(items, page.items.size() > items.size() || !page.next.isEmpty());
 	}
 
 	record Edit(String title, String location, String start, String end, boolean allDay) {

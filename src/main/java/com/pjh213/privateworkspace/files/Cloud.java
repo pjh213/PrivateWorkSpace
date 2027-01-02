@@ -114,6 +114,29 @@ final class Cloud {
 		}
 	}
 
+	record Recent(String name, String path, long modified) {}
+
+	static List<Recent> recent(JsonNode response) {
+		if (response == null || !response.path("files").isArray()) throw failed();
+		var items = new java.util.ArrayList<Recent>();
+		for (var file : response.path("files")) {
+			if (!"file".equals(file.path("type").asString(""))) continue;
+			String name = file.path("name").asString("");
+			String folder = file.path("path").asString("");
+			long modified = file.path("mtime").asLong(0);
+			if (!folder.startsWith("/") || name.isBlank() || name.contains("/") || modified <= 0) continue;
+			String path = folder.equals("/") ? name : folder.substring(1) + "/" + name;
+			try {
+				encode(path);
+				items.add(new Recent(name, path, modified));
+			} catch (ResponseStatusException invalidPath) {
+				// Ignore individual names that cannot be served by our download API.
+			}
+		}
+		return items.stream().sorted(java.util.Comparator.comparingLong(Recent::modified).reversed())
+				.limit(3).toList();
+	}
+
 	record Entry(String name, boolean folder, long size) {}
 
 	static List<Entry> parse(byte[] xml, String parent) {
