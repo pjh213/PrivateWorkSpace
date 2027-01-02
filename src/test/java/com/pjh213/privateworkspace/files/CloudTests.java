@@ -19,6 +19,40 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 class CloudTests {
 	@org.springframework.beans.factory.annotation.Autowired Connections connections;
 	@Test
+	@SuppressWarnings("unchecked")
+	void thumbnailUsesLinkedAccountAndRejectsNonImagesAndLargeBodies() throws Exception {
+		var cloud = spy(new Cloud("https://cloud.example.org", new ObjectMapper()));
+		var api = new FileController(cloud, connections, mock(MemberService.class));
+		var output = new org.springframework.mock.web.MockHttpServletResponse();
+		java.security.Principal user = () -> "viewer";
+		connections.add(user.getName(), Connections.Provider.NEXTCLOUD, cloud.origin + "\nalice\nBasic sample");
+		for (String path : List.of("../file.jpg", "script.svg", "doc.pdf", "a//b.mp4")) {
+			assertThrows(ResponseStatusException.class, () -> api.preview(user, path, output));
+		}
+		assertThrows(ResponseStatusException.class, () -> api.preview(() -> "other", "file.jpg", output));
+		verify(cloud, never()).send(any());
+		java.net.http.HttpResponse<java.io.InputStream> response = mock(java.net.http.HttpResponse.class);
+		doReturn(response).when(cloud).send(any());
+		when(response.statusCode()).thenReturn(200);
+		var jpeg = java.net.http.HttpHeaders.of(java.util.Map.of("Content-Type", List.of("image/jpeg")), (k,v) -> true);
+		var html = java.net.http.HttpHeaders.of(java.util.Map.of("Content-Type", List.of("text/html")), (k,v) -> true);
+		when(response.headers()).thenReturn(jpeg, html, jpeg);
+		when(response.body()).thenReturn(new java.io.ByteArrayInputStream(new byte[]{1,2}),
+				java.io.InputStream.nullInputStream(), new java.io.ByteArrayInputStream(new byte[524289]));
+		api.preview(user, "사진/a &b.MP4", output);
+		var request = org.mockito.ArgumentCaptor.forClass(HttpRequest.Builder.class);
+		verify(cloud).send(request.capture());
+		var sent = request.getValue().build();
+		assertEquals("Basic sample", sent.headers().firstValue("Authorization").orElseThrow());
+		assertTrue(sent.uri().toString().endsWith("&file=%EC%82%AC%EC%A7%84%2Fa+%26b.MP4"));
+		assertEquals("private, no-store", output.getHeader("Cache-Control"));
+		assertEquals("image/jpeg", output.getContentType());
+		assertArrayEquals(new byte[]{1,2}, output.getContentAsByteArray());
+		assertThrows(ResponseStatusException.class, () -> api.preview(user, "bad.jpg", output));
+		assertThrows(ResponseStatusException.class, () -> api.preview(user, "large.png", output));
+	}
+
+	@Test
 	void rejectsUnsafePathsAndEncodesNamesOnce() {
 		for (String path : List.of("", ".", "..", "/root", "a/../b", "a//b", "x\\y", "name\n")) {
 			assertThrows(ResponseStatusException.class, () -> Cloud.encode(path));

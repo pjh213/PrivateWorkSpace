@@ -156,6 +156,7 @@ class GoogleLoginTests {
 		mvc.perform(post("/api/calendar/connect").session(session)).andExpect(status().isForbidden());
 		mvc.perform(get("/api/files/account").session(session)).andExpect(status().isOk());
 		mvc.perform(get("/api/files/list").session(session)).andExpect(status().is(428));
+		mvc.perform(get("/api/files/preview?path=photo.jpg").session(session)).andExpect(status().is(428));
 		mvc.perform(get("/api/files/recent").session(session)).andExpect(status().is(428));
 		mvc.perform(post("/api/files/connect").session(session)).andExpect(status().isForbidden());
 		mvc.perform(post("/api/files/share").session(session).with(csrf())).andExpect(status().isForbidden());
@@ -184,6 +185,7 @@ class GoogleLoginTests {
 		update(owner, permissions, wake).andExpect(status().isOk());
 		mvc.perform(get("/api/calendar/status").session(session)).andExpect(status().isForbidden());
 		mvc.perform(get("/api/files/list").session(session)).andExpect(status().isForbidden());
+		mvc.perform(get("/api/files/preview?path=photo.jpg").session(session)).andExpect(status().isForbidden());
 		mvc.perform(get("/api/files/recent").session(session)).andExpect(status().isForbidden());
 		mvc.perform(get("/api/files/account").session(session)).andExpect(status().isForbidden());
 		mvc.perform(put("/api/files/upload").session(session).with(csrf())).andExpect(status().isForbidden());
