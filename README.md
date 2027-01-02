@@ -66,11 +66,17 @@ await fetch('/api/auth/logout', { method: 'POST', headers });
 2. 모든 백엔드 인스턴스에 같은 `NEXTCLOUD_URL`, `PWS_CONNECTION_KEY`, `NC_MEMBER_GROUP`, `NC_MANAGER_USER`, `NC_MANAGER_PASSWORD`를 설정합니다. Nextcloud 35에서 계정 생성 시 비밀번호 확인을 요구하므로 전용 서비스 계정의 긴 임의 비밀번호를 관리자 전용 환경 파일로 전달합니다. HTTP 요청 본문이나 Authorization 헤더를 기록하지 않습니다.
 3. Flyway V3는 기존 권한을 복사하고 회원에 개별 계정 ID, 할당량, 설정 상태를 추가합니다. 기존 활성 회원의 수동 연결은 유지하며 할당량은 자동 생성된 계정만 관리합니다. CALENDAR 권한이 들어간 DB에 이전 앱을 적용하려면 먼저 해당 권한과 마이그레이션 호환성을 확인합니다.
 
-승인 시 1~10240 GB 정수 한도를 지정합니다. 최초 기본값은 5 GB이며 재승인 시 기존 값을 유지할 수 있습니다. 실제 디스크 용량을 예약하지 않습니다. 승인 전에 임의 계정 ID를 확정하여 통신 오류가 나도 같은 ID로 재시도합니다. 전용 그룹 하나에만 속하는 계정을 관리합니다. 실패하면 그룹과 권한을 확인하고 같은 회원을 다시 승인하세요.
+승인 시 1~10240 GB 정수 한도를 지정합니다. 최초 기본값은 5 GB이며 재승인 시 기존 값을 유지할 수 있습니다. 실제 디스크 용량을 예약하지 않습니다. 계정 ID를 확정한 뒤 같은 회원에 대한 승인 재시도에 사용합니다. 전용 그룹 하나에만 속하는 계정을 관리합니다. 실패하면 그룹과 권한을 확인하고 같은 회원을 다시 승인하세요.
 
 회원은 파일 권한이 있을 때 `GET /api/files/account`의 storage에서 본인 ID와 한도를 확인합니다. 최초 한 번 `POST /api/files/setup`으로 14~128자 비밀번호를 전송합니다. 서버는 Nextcloud에 전달하고 DB에는 설정 여부만 기록합니다. 이후 Login Flow v2로 배정된 ID를 승인합니다. 다른 ID로 승인하면 새 앱 비밀번호 폐기를 시도하고 422를 반환합니다.
 
 회원 차단 시 웹 접근 권한을 회수하고 자동 생성 계정을 비활성화합니다. Nextcloud 장애 시 disablePending을 표시합니다. 외부 접근이 남을 수 있으므로 복구 후 차단을 재시도합니다. 공유 링크는 별도로 확인합니다. 재승인하면 같은 계정을 활성화합니다. 파일 권한만 해제해도 Nextcloud 직접 로그인은 유지됩니다.
+
+## 회원 이름과 Nextcloud 로그인 ID
+
+Flyway V4는 기존 회원의 로그인 ID와 연결을 유지하고 표시 이름 열을 추가합니다. 소유자는 최초 승인 시 `cloudId`에 영문 소문자로 시작하는 3~32자 ID(소문자, 숫자, 밑줄, 하이픈)를 지정할 수 있습니다. 생략하면 임의 ID를 생성합니다. 이미 배정한 ID는 변경할 수 없으며 다른 계정이 사용 중인 ID는 인수하지 않습니다. 계정 생성 응답을 받지 못한 경우 Nextcloud와 회원 목록에서 먼저 생성 여부를 확인합니다.
+
+승인 및 권한 수정 시 `displayName`을 지정하면 회원 목록과 관리 대상 Nextcloud 계정에 반영합니다. 생략하면 기존 이름을 유지합니다. 공유 상대에게 보일 수 있는 이름만 사용합니다. Nextcloud에서 별도로 수정한 이름은 사이트로 역동기화되지 않습니다.
 
 ## 회원 승인과 권한
 
@@ -79,7 +85,7 @@ await fetch('/api/auth/logout', { method: 'POST', headers });
 | 요청 | 사용 방법 |
 | --- | --- |
 | `GET /api/admin/users` | 소유자만 회원 ID, 상태, 등록 시각과 권한 조회 |
-| `PUT /api/admin/users/{id}/status` | `{"status":"ACTIVE","quotaGb":5}` 승인 또는 `{"status":"BLOCKED"}` 차단 |
+| `PUT /api/admin/users/{id}/status` | `{"status":"ACTIVE","quotaGb":5,"cloudId":"summer01","displayName":"여름"}` 승인 또는 `{"status":"BLOCKED"}` 차단 |
 | `PUT /api/admin/users/{id}/permissions` | `{"permissions":["FILE_READ","CALENDAR"],"quotaGb":10}`로 전체 교체. 빈 배열은 모두 회수 |
 | `GET /api/auth/permissions` | 현재 계정에 허용된 기능 코드 조회 |
 

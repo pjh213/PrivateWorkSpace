@@ -20,8 +20,8 @@ public class MemberService {
 
 	public enum Status { PENDING, ACTIVE, BLOCKED }
 	public record Member(UUID id, Status status, OffsetDateTime createdAt, Set<Permission> permissions,
-			Integer quotaGb, boolean disablePending) {}
-	public record Storage(String login, Integer quotaGb, boolean needsPassword) {}
+			Integer quotaGb, boolean disablePending, String cloudId, String displayName) {}
+	public record Storage(String login, Integer quotaGb, boolean needsPassword, String displayName) {}
 
 	private final JdbcClient db;
 
@@ -56,7 +56,7 @@ public class MemberService {
 	}
 
 	private static final String SELECT_MEMBERS = """
-			SELECT m.id, m.status, m.created_at, m.quota_gb, m.disable_pending, p.permission
+			SELECT m.id, m.status, m.created_at, m.quota_gb, m.disable_pending, m.cloud_id, m.display_name, p.permission
 			FROM members m LEFT JOIN member_permissions p ON p.member_id = m.id
 			""";
 
@@ -67,7 +67,8 @@ public class MemberService {
 			if (!users.containsKey(id)) {
 				users.put(id, new Member(id, Status.valueOf(rs.getString("status")),
 						rs.getObject("created_at", OffsetDateTime.class), EnumSet.noneOf(Permission.class),
-						rs.getObject("quota_gb", Integer.class), rs.getBoolean("disable_pending")));
+						rs.getObject("quota_gb", Integer.class), rs.getBoolean("disable_pending"),
+						rs.getString("cloud_id"), rs.getString("display_name")));
 			}
 			String permission = rs.getString("permission");
 			if (permission != null) {
@@ -85,10 +86,32 @@ public class MemberService {
 		return db.sql(SELECT_MEMBERS + " WHERE m.id = ?").param(id).query(READ_MEMBERS).getFirst();
 	}
 
-	// Commit the random ID before calling Nextcloud so retries always target the same account.
-	public void reserve(UUID id) {
-		db.sql("UPDATE members SET cloud_id=? WHERE id=? AND cloud_id IS NULL")
-				.params("pws-" + UUID.randomUUID().toString().replace("-", ""), id).update();
+	// Commit the account mapping before applying quota and permissions. Retrying uses the same ID.
+	@Transactional
+	public void reserve(UUID id, String requested, Integer quota) {
+		var current = lock(id);
+		String existing = find(id).cloudId;
+		if (current == Status.ACTIVE && existing == null) {
+			if (requested != null) throw new ResponseStatusException(HttpStatus.CONFLICT);
+			return;
+		}
+		if (existing != null) {
+			if (requested != null && !existing.equals(requested)) throw new ResponseStatusException(HttpStatus.CONFLICT);
+			return;
+		}
+		String login = requested == null ? "pws-" + UUID.randomUUID().toString().replace("-", "") : requested;
+		try {
+			db.sql("UPDATE members SET cloud_id=? WHERE id=?").params(login, id).update();
+		} catch (org.springframework.dao.DuplicateKeyException ex) {
+			throw new ResponseStatusException(HttpStatus.CONFLICT);
+		}
+		if (requested != null) cloud.create(login, quota == null ? 5 : quota);
+	}
+
+	private void rename(Member member, String displayName) {
+		if (displayName == null || displayName.equals(member.displayName)) return;
+		if (member.cloudId != null) cloud.displayName(member.cloudId, displayName);
+		db.sql("UPDATE members SET display_name=? WHERE id=?").params(displayName, member.id).update();
 	}
 
 	private String login(UUID id) {
@@ -96,7 +119,7 @@ public class MemberService {
 	}
 
 	@Transactional
-	public Member changeStatus(UUID id, Status target, Integer quota) {
+	public Member changeStatus(UUID id, Status target, Integer quota, String displayName) {
 		if (target == Status.PENDING) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
 		var current = lock(id);
 		var member = find(id);
@@ -105,10 +128,9 @@ public class MemberService {
 			int gb = quota != null ? quota : member.quotaGb == null ? 5 : member.quotaGb;
 			String name = login(id);
 			if (member.quotaGb == null) cloud.provision(name, gb);
-			else {
-				cloud.quota(name, gb);
-				cloud.enable(name, true);
-			}
+			else cloud.quota(name, gb);
+			rename(member, displayName);
+			if (member.quotaGb != null) cloud.enable(name, true);
 			db.sql("UPDATE members SET status='ACTIVE', quota_gb=?, disable_pending=FALSE WHERE id=?")
 					.params(gb, id).update();
 			replace(id, EnumSet.of(Permission.FILE_READ, Permission.FILE_UPLOAD, Permission.FILE_DELETE, Permission.CALENDAR));
@@ -129,7 +151,7 @@ public class MemberService {
 	}
 
 	@Transactional
-	public Member changePermissions(UUID id, Set<Permission> permissions, Integer quota) {
+	public Member changePermissions(UUID id, Set<Permission> permissions, Integer quota, String displayName) {
 		if (lock(id) != Status.ACTIVE) throw new ResponseStatusException(HttpStatus.CONFLICT);
 		var member = find(id);
 		if (quota != null && !quota.equals(member.quotaGb)) {
@@ -137,13 +159,14 @@ public class MemberService {
 			cloud.quota(login(id), quota);
 			db.sql("UPDATE members SET quota_gb=? WHERE id=?").params(quota, id).update();
 		}
+		rename(member, displayName);
 		replace(id, permissions);
 		return find(id);
 	}
 
 	public Storage storage(String subject) {
-		return db.sql("SELECT cloud_id,quota_gb,password_ready FROM members WHERE google_sub=? AND status='ACTIVE' AND quota_gb IS NOT NULL")
-				.param(subject).query((rs, i) -> new Storage(rs.getString(1), rs.getInt(2), !rs.getBoolean(3)))
+		return db.sql("SELECT cloud_id,quota_gb,password_ready,display_name FROM members WHERE google_sub=? AND status='ACTIVE' AND quota_gb IS NOT NULL")
+				.param(subject).query((rs, i) -> new Storage(rs.getString(1), rs.getInt(2), !rs.getBoolean(3), rs.getString(4)))
 				.optional().orElse(null);
 	}
 

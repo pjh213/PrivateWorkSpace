@@ -48,7 +48,7 @@ public class Provisioning {
 	}
 
 	private String path(String id) {
-		if (!id.matches("pws-[a-f0-9]{32}")) throw failed();
+		if (!id.matches("pws-[a-f0-9]{32}|[a-z][a-z0-9_-]{2,31}")) throw failed();
 		return "/" + id;
 	}
 
@@ -60,14 +60,24 @@ public class Provisioning {
 		return true;
 	}
 
+	// Never claim an existing account based on an administrator-entered login.
+	public void create(String id, int quotaGb) {
+		if (exists(id)) throw new ResponseStatusException(HttpStatus.CONFLICT);
+		byte[] bytes = new byte[32];
+		random.nextBytes(bytes);
+		String initial = "Pa7!" + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+		var created = call("POST", "", "userid=" + id + "&password=" + form(initial)
+				+ "&groups%5B%5D=" + form(group) + "&quota=" + form(quotaGb + " GB"));
+		if (!id.equals(created.path("id").asString(""))) throw failed();
+	}
+
+	public void displayName(String id, String name) {
+		if (!exists(id)) throw failed();
+		call("PUT", path(id), "key=displayname&value=" + form(name));
+	}
+
 	public void provision(String id, int quotaGb) {
-		if (!exists(id)) {
-			byte[] bytes = new byte[32];
-			random.nextBytes(bytes);
-			String initial = "Pa7!" + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-			call("POST", "", "userid=" + id + "&password=" + form(initial) + "&groups%5B%5D=" + form(group)
-					+ "&quota=" + form(quotaGb + " GB"));
-		}
+		if (id.matches("pws-[a-f0-9]{32}") && !exists(id)) create(id, quotaGb);
 		// Reconcile a partial creation on retry using the reserved, random account ID.
 		quota(id, quotaGb);
 	}
