@@ -1,5 +1,6 @@
 package com.pjh213.privateworkspace.files;
 
+import com.pjh213.privateworkspace.connection.Connections;
 import java.util.List;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -12,7 +13,10 @@ import org.springframework.web.server.ResponseStatusException;
 import static org.junit.jupiter.api.Assertions.*;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
+@org.springframework.boot.test.context.SpringBootTest
+@org.springframework.transaction.annotation.Transactional
 class CloudTests {
+	@org.springframework.beans.factory.annotation.Autowired Connections connections;
 	@Test
 	void rejectsUnsafePathsAndEncodesNamesOnce() {
 		for (String path : List.of("", ".", "..", "/root", "a/../b", "a//b", "x\\y", "name\n")) {
@@ -44,7 +48,7 @@ class CloudTests {
 	}
 
 	@Test
-	void credentialsStayInOneSessionAndAreRevokedOnLogout() throws Exception {
+	void credentialsSurviveLogoutUntilExplicitDisconnect() throws Exception {
 		var session = new MockHttpSession();
 		var json = new ObjectMapper();
 		var cloud = spy(new Cloud("https://cloud.example.org", json));
@@ -54,18 +58,23 @@ class CloudTests {
 				{"loginName":"alice","appPassword":"test-only"}
 				""")).when(cloud).data(any());
 		doReturn(new byte[0]).when(cloud).bytes(any());
-		var controller = new FileController(cloud);
+		var controller = new FileController(cloud, connections);
 		var login = controller.connect(session, () -> "subject");
 		assertEquals("https://cloud.example.org/login/v2/flow/code", login.data());
 		var account = controller.confirm(session, () -> "subject");
 		assertEquals("alice", account.data().name());
 		assertFalse(json.writeValueAsString(account).contains("test-only"));
-		assertNull(controller.account(new MockHttpSession(), () -> "subject").data().name());
+		assertNull(controller.account(new MockHttpSession(), () -> "other").data().name());
 		var req = new MockHttpServletRequest();
 		req.setContent(new byte[]{1,2});
 		controller.upload(session, () -> "subject", "a b.txt", req);
 		var captor = org.mockito.ArgumentCaptor.forClass(HttpRequest.Builder.class);
 		session.invalidate();
+		verify(cloud, times(1)).bytes(any());
+		var next = new MockHttpSession();
+		assertEquals("alice", controller.account(next, () -> "subject").data().name());
+		controller.disconnect(next, () -> "subject");
+		assertNull(controller.account(next, () -> "subject").data().name());
 		verify(cloud, times(2)).bytes(captor.capture());
 		var upload = captor.getAllValues().getFirst().build();
 		assertEquals("/remote.php/dav/files/alice/a%20b.txt", upload.uri().getRawPath());

@@ -1,6 +1,7 @@
 package com.pjh213.privateworkspace.calendar;
 
 import java.net.URI;
+import com.pjh213.privateworkspace.connection.Connections;
 import java.util.Map;
 import java.security.Principal;
 import org.junit.jupiter.api.Test;
@@ -12,16 +13,25 @@ import tools.jackson.databind.ObjectMapper;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+@org.springframework.boot.test.context.SpringBootTest
+@org.springframework.transaction.annotation.Transactional
 class CalendarTests {
+	@org.springframework.beans.factory.annotation.Autowired Connections connections;
 	private final GoogleCalendar google = mock(GoogleCalendar.class);
-	private final CalendarController api = new CalendarController(google, "client", "secret",
-			"https://example.org/login/oauth2/code/google");
+	private CalendarController api;
+
+	@org.junit.jupiter.api.BeforeEach
+	void setup() {
+		api = new CalendarController(google, connections, "client", "secret",
+				"https://example.org/login/oauth2/code/google");
+	}
 	private final MockHttpSession session = new MockHttpSession();
 	private final Principal owner = () -> "owner";
 	private final ObjectMapper mapper = new ObjectMapper();
 
 	private String begin() throws Exception {
 		String url = api.connect(session, owner).data();
+		assertTrue(url.contains("access_type=offline"));
 		assertTrue(url.contains("code_challenge_method=S256"));
 		assertTrue(url.contains("example.org%2Fapi%2Fcalendar%2Fcallback"));
 		assertFalse(url.contains("secret"));
@@ -34,7 +44,7 @@ class CalendarTests {
 		api.callback(session, owner, "wrong", "code");
 		verifyNoInteractions(google);
 		when(google.exchange(anyMap())).thenReturn(mapper.valueToTree(Map.of("access_token", "test",
-				"scope", GoogleCalendar.SCOPE, "expires_in", 3600)));
+				"refresh_token", "renew", "scope", GoogleCalendar.SCOPE, "expires_in", 3600)));
 		when(google.subject("test")).thenReturn("another");
 		assertEquals(URI.create("/#calendar-mismatch"), api.callback(session, owner, state, "code").getHeaders().getLocation());
 		assertFalse(api.status(session, owner).data());
@@ -43,16 +53,31 @@ class CalendarTests {
 	}
 
 	@Test
-	void accessLimitedToAuthorizingSessionAndSubject() throws Exception {
+	void restoresOnlySameSubjectAndDisconnectsAcrossSessions() throws Exception {
 		when(google.exchange(anyMap())).thenReturn(mapper.valueToTree(Map.of("access_token", "test",
-				"scope", GoogleCalendar.SCOPE, "expires_in", 3600)));
+				"refresh_token", "renew", "scope", GoogleCalendar.SCOPE, "expires_in", 3600)));
 		when(google.subject("test")).thenReturn("owner");
 		api.callback(session, owner, begin(), "code");
 		assertTrue(api.status(session, owner).data());
 		assertFalse(api.status(session, () -> "other").data());
-		assertFalse(api.status(new MockHttpSession(), owner).data());
-		api.disconnect(session);
+		var second = new MockHttpSession();
+		assertTrue(api.status(second, owner).data());
+		verify(google).exchange(argThat(fields -> "renew".equals(fields.get("refresh_token"))));
+		api.disconnect(second, owner);
 		assertFalse(api.status(session, owner).data());
+	}
+
+	@Test
+	void transientFailurePreservesConnectionButRevokedGrantClearsIt() {
+		var provider = Connections.Provider.CALENDAR;
+		connections.add("owner", provider, "refresh");
+		when(google.exchange(anyMap()))
+				.thenThrow(new ResponseStatusException(org.springframework.http.HttpStatus.BAD_GATEWAY))
+				.thenThrow(new GoogleCalendar.Revoked());
+		assertThrows(ResponseStatusException.class, () -> api.status(session, owner));
+		assertNotNull(connections.find("owner", provider));
+		assertFalse(api.status(session, owner).data());
+		assertNull(connections.find("owner", provider));
 	}
 
 	@Test

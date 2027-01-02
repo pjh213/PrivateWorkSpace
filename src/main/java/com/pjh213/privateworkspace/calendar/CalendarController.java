@@ -1,5 +1,8 @@
 package com.pjh213.privateworkspace.calendar;
 
+import com.pjh213.privateworkspace.connection.Connections;
+import static com.pjh213.privateworkspace.connection.Connections.Provider.CALENDAR;
+import java.util.UUID;
 import java.net.URI;
 import java.security.MessageDigest;
 import java.security.Principal;
@@ -28,17 +31,19 @@ class CalendarController {
 	private static final SecureRandom RANDOM = new SecureRandom();
 	private static final Base64.Encoder BASE64 = Base64.getUrlEncoder().withoutPadding();
 	private final GoogleCalendar google;
+	private final Connections connections;
 	private final String clientId;
 	private final String secret;
 	private final String callback;
 
 	private record Pending(String subject, String state, String verifier, Instant expires) {}
-	private record Access(String subject, String token, Instant expires) {}
+	private record Access(UUID revision, String token, Instant expires) {}
 
-	CalendarController(GoogleCalendar google, @Value("${GOOGLE_CLIENT_ID:}") String clientId,
+	CalendarController(GoogleCalendar google, Connections connections, @Value("${GOOGLE_CLIENT_ID:}") String clientId,
 			@Value("${GOOGLE_CLIENT_SECRET:}") String secret,
 			@Value("${GOOGLE_REDIRECT_URI:http://localhost:8080/login/oauth2/code/google}") String redirect) {
 		this.google = google;
+		this.connections = connections;
 		this.clientId = clientId;
 		this.secret = secret;
 		this.callback = URI.create(redirect).resolve("/api/calendar/callback").toString();
@@ -51,8 +56,26 @@ class CalendarController {
 	}
 
 	private Access access(HttpSession session, Principal user) {
-		var value = (Access) session.getAttribute(ACCESS);
-		return value != null && value.subject.equals(user.getName()) && value.expires.isAfter(Instant.now()) ? value : null;
+		String subject = user.getName();
+		var saved = connections.find(subject, CALENDAR);
+		if (saved == null) return null;
+		var cached = (Access) session.getAttribute(ACCESS);
+		if (cached != null && cached.revision.equals(saved.revision()) && cached.expires.isAfter(Instant.now()))
+			return cached;
+		try {
+			var response = google.exchange(Map.of("client_id", clientId, "client_secret", secret,
+					"grant_type", "refresh_token", "refresh_token", saved.value()));
+			String token = response.path("access_token").asString("");
+			long ttl = response.path("expires_in").asLong(0) - 30;
+			if (token.isBlank() || ttl <= 0) throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
+			var renewed = new Access(saved.revision(), token, Instant.now().plusSeconds(ttl));
+			session.setAttribute(ACCESS, renewed);
+			return renewed;
+		} catch (GoogleCalendar.Revoked ex) {
+			connections.remove(subject, CALENDAR, saved.revision());
+			session.removeAttribute(ACCESS);
+			return null;
+		}
 	}
 
 	@GetMapping("/status")
@@ -62,7 +85,9 @@ class CalendarController {
 
 	@PostMapping("/connect")
 	ApiResponse<String> connect(HttpSession session, Principal user) throws java.security.NoSuchAlgorithmException {
+		connections.requireKey();
 		if (clientId.isBlank() || secret.isBlank()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+		if (access(session, user) != null) throw new ResponseStatusException(HttpStatus.CONFLICT);
 		var pending = new Pending(user.getName(), random(), random(), Instant.now().plusSeconds(600));
 		session.setAttribute(PENDING, pending);
 		String challenge = BASE64.encodeToString(MessageDigest.getInstance("SHA-256")
@@ -70,7 +95,7 @@ class CalendarController {
 		return ok("https://accounts.google.com/o/oauth2/v2/auth?" + form(Map.of(
 				"client_id", clientId, "redirect_uri", callback, "scope", "openid " + SCOPE,
 				"response_type", "code", "state", pending.state, "code_challenge", challenge,
-				"code_challenge_method", "S256", "prompt", "select_account", "access_type", "online")));
+				"code_challenge_method", "S256", "prompt", "consent", "access_type", "offline")));
 	}
 
 	@GetMapping("/callback")
@@ -94,7 +119,10 @@ class CalendarController {
 			if (!pending.subject.equals(google.subject(token))) return back("mismatch");
 			long ttl = response.path("expires_in").asLong(0) - 30;
 			if (ttl <= 0) return back("failed");
-			session.setAttribute(ACCESS, new Access(pending.subject, token, Instant.now().plusSeconds(ttl)));
+			String refresh = response.path("refresh_token").asString("");
+			if (refresh.isBlank()) return back("failed");
+			var revision = connections.add(pending.subject, CALENDAR, refresh);
+			session.setAttribute(ACCESS, new Access(revision, token, Instant.now().plusSeconds(ttl)));
 			return back("");
 		} catch (ResponseStatusException ex) {
 			return back("failed");
@@ -107,22 +135,33 @@ class CalendarController {
 	}
 
 	@PostMapping("/disconnect")
-	ApiResponse<Boolean> disconnect(HttpSession session) {
+	ApiResponse<Boolean> disconnect(HttpSession session, Principal user) {
+		var saved = connections.find(user.getName(), CALENDAR);
+		if (saved != null) connections.remove(user.getName(), CALENDAR, saved.revision());
 		session.removeAttribute(ACCESS);
 		session.removeAttribute(PENDING);
 		return ok(true);
 	}
 
-	private String token(HttpSession session, Principal user) {
+	private tools.jackson.databind.JsonNode events(HttpSession session, Principal user, String method,
+			String suffix, Object body, String etag) {
 		var value = access(session, user);
 		if (value == null) throw new ResponseStatusException(HttpStatus.PRECONDITION_REQUIRED);
-		return value.token;
+		try {
+			return google.events(value.token, method, suffix, body, etag);
+		} catch (ResponseStatusException ex) {
+			if (ex.getStatusCode() == HttpStatus.PRECONDITION_REQUIRED) {
+				session.removeAttribute(ACCESS);
+				// Refresh on the next read. Never retry a calendar write automatically.
+			}
+			throw ex;
+		}
 	}
 
 	@GetMapping("/today")
 	ApiResponse<Events.Agenda> today(HttpSession session, Principal user) {
 		var now = Instant.now();
-		var page = google.events(token(session, user), "GET", "?" + form(Events.today(now)), null, null);
+		var page = events(session, user, "GET", "?" + form(Events.today(now)), null, null);
 		return ok(Events.agenda(Events.page(page), now));
 	}
 
@@ -130,26 +169,26 @@ class CalendarController {
 	ApiResponse<Events.Page> list(HttpSession session, Principal user, @RequestParam String month,
 			@RequestParam(defaultValue = "") String page) {
 		var params = Events.query(month, page);
-		return ok(Events.page(google.events(token(session, user), "GET", "?" + form(params), null, null)));
+		return ok(Events.page(events(session, user, "GET", "?" + form(params), null, null)));
 	}
 
 	@PostMapping("/events")
 	ApiResponse<Boolean> create(HttpSession session, Principal user, @RequestBody Events.Edit edit) {
-		google.events(token(session, user), "POST", "", edit.body(), null);
+		events(session, user, "POST", "", edit.body(), null);
 		return ok(true);
 	}
 
 	@PutMapping("/events/{id}")
 	ApiResponse<Boolean> update(HttpSession session, Principal user, @PathVariable String id,
 			@RequestHeader("If-Match") String etag, @RequestBody Events.Edit edit) {
-		google.events(token(session, user), "PATCH", Events.target(id, etag), edit.body(), etag);
+		events(session, user, "PATCH", Events.target(id, etag), edit.body(), etag);
 		return ok(true);
 	}
 
 	@DeleteMapping("/events/{id}")
 	ApiResponse<Boolean> delete(HttpSession session, Principal user, @PathVariable String id,
 			@RequestHeader("If-Match") String etag) {
-		google.events(token(session, user), "DELETE", Events.target(id, etag), null, etag);
+		events(session, user, "DELETE", Events.target(id, etag), null, etag);
 		return ok(true);
 	}
 }

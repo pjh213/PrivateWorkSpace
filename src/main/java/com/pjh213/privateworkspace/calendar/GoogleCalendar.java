@@ -55,12 +55,19 @@ class GoogleCalendar {
 				: HttpRequest.BodyPublishers.ofByteArray(mapper.writeValueAsBytes(body))));
 	}
 
+	static final class Revoked extends ResponseStatusException {
+		Revoked() { super(HttpStatus.PRECONDITION_REQUIRED); }
+	}
+
 	private JsonNode send(HttpRequest.Builder request) {
 		try {
 			var response = http.send(request.timeout(Duration.ofSeconds(20)).build(), HttpResponse.BodyHandlers.ofByteArray());
 			int code = response.statusCode();
 			if (code == 204) return mapper.createObjectNode();
 			if (code >= 200 && code < 300) return mapper.readTree(response.body());
+			if (code == 400 && "oauth2.googleapis.com".equals(response.uri().getHost())
+					&& "invalid_grant".equals(mapper.readTree(response.body()).path("error").asString("")))
+				throw new Revoked();
 			throw new ResponseStatusException(switch (code) {
 				case 401 -> HttpStatus.PRECONDITION_REQUIRED;
 				case 403 -> HttpStatus.FAILED_DEPENDENCY;
