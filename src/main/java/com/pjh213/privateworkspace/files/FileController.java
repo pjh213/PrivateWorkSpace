@@ -179,6 +179,29 @@ class FileController {
 		return ok(parse(cloud.bytes(request), "/remote.php/dav/files/" + link.name + (path.isEmpty() ? "" : "/" + path)));
 	}
 
+	@GetMapping("/preview")
+	void preview(Principal user, @RequestParam String path, HttpServletResponse response) throws IOException {
+		encode(path); // Apply the same path validation as a DAV download before query encoding.
+		if (!path.toLowerCase(java.util.Locale.ROOT).matches(".*[.](jpe?g|png|gif|webp|bmp|heic|heif|avif|mp4|m4v|mov|webm|mkv|avi|3gp)"))
+			throw invalid();
+		var link = link(user);
+		var request = cloud.request("/index.php/core/preview.png?x=128&y=128&forceIcon=0&file=" + form(path))
+				.header("Authorization", link.auth).GET();
+		var preview = cloud.send(request);
+		try (var stream = preview.body()) {
+			check(preview.statusCode());
+			var type = preview.headers().firstValue("Content-Type").orElse("").split(";", 2)[0].strip();
+			if (!List.of("image/jpeg", "image/png", "image/webp", "image/gif").contains(type)) throw failed();
+			int limit = 512 * 1024;
+			byte[] data = stream.readNBytes(limit + 1);
+			if (data.length == 0 || data.length > limit) throw failed();
+			response.setHeader("Cache-Control", "private, no-store");
+			response.setHeader("X-Content-Type-Options", "nosniff");
+			response.setContentType(type);
+			response.getOutputStream().write(data);
+		}
+	}
+
 	@GetMapping("/download")
 	void download(HttpSession session, Principal user, @RequestParam String path, HttpServletResponse response)
 			throws IOException {

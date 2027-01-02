@@ -24,3 +24,8 @@ cat /var/lib/pws-deploy/current
 ```
 
 두 서비스의 비로그인 사용자 조회가 401을 반환해야 한다. 실패 시 이전 파일로 복구하고 해당 SHA를 차단한다. 서비스가 전환 중 중단되면 다음 실행에서 복구한다. 원인을 해결한 뒤 새 커밋을 배포하거나 타이머를 중지하고 failed 파일을 확인 후 제거해 재시도한다. 긴급 중단은 `systemctl stop pws-deploy.timer`로 예약을 멈추고 진행 중인 작업을 확인한다. 정상 배포를 되돌릴 때는 develop에 revert PR을 머지한다.
+
+## 파일 목록 미리보기
+GET /api/files/preview는 파일 조회 권한과 로그인한 사용자의 Nextcloud 연결을 확인하고 Nextcloud의 /index.php/core/preview.png를 호출한다. 응답은 512 KiB 이하의 JPEG, PNG, GIF, WebP만 허용하며 별도 저장하지 않는다. Nextcloud에서 생성한 썸네일은 Nextcloud 자체 캐시 정책을 따른다.
+
+영상 미리보기를 쓰려면 Nextcloud 서버에 FFmpeg와 FFprobe가 필요하다. 기존 enabledPreviewProviders 항목을 유지하고 OC\\Preview\\Movie를 추가한다. preview_ffmpeg_path와 preview_ffprobe_path에는 로컬 파일과 파이프 입력만 허용하고 실행 시간을 제한하는 실행 경로를 지정한다. 운영 설정은 도구별 20초, 디코딩 스레드 2개다. 미지원 형식이거나 생성에 실패하면 웹에서 유형 아이콘을 표시한다.
